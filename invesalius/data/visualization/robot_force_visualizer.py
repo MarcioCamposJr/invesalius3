@@ -41,7 +41,7 @@ class RobotForceVisualizer:
         self.text.GetTextProperty().SetColor(1, 1, 1)
         self.text.GetTextProperty().ShadowOn()
         self.text.SetPosition(0, 10)
-        self.ren_force.AddActor2D(self.text)
+        self.ren_force.AddViewProp(self.text)
         self.text.SetVisibility(False)
         self.ren_force.GetActiveCamera().Zoom(0.4)
         self.ren_force.InteractiveOff()

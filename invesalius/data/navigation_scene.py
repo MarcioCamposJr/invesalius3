@@ -65,7 +65,7 @@ class NavigationRenderer:
         self._add("AddActor", actor)
 
     def AddActor2D(self, actor):
-        self._add("AddActor2D", actor)
+        self._add("AddViewProp", actor)
 
     def AddViewProp(self, prop):
         self._add("AddViewProp", prop)
@@ -74,7 +74,7 @@ class NavigationRenderer:
         self._remove("RemoveActor", actor)
 
     def RemoveActor2D(self, actor):
-        self._remove("RemoveActor2D", actor)
+        self._remove("RemoveViewProp", actor)
 
     def RemoveViewProp(self, prop):
         self._remove("RemoveViewProp", prop)

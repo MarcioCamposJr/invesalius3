@@ -16,7 +16,7 @@ dependencies:
   - pyserial==3.5
   - requests==2.32.3
   - scipy==1.14.0
-  - vtk==9.3.0
+  - vtk==9.7.2
   - mido==1.2.10
   - nest-asyncio==1.6.0
   - pytorch==2.3.1

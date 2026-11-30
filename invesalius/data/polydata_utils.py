@@ -27,7 +27,7 @@ from vtkmodules.vtkCommonDataModel import vtkPolyData, vtkSelection, vtkSelectio
 from vtkmodules.vtkFiltersCore import (
     vtkAppendPolyData,
     vtkCleanPolyData,
-    vtkIdFilter,
+    vtkGenerateIds,
     vtkMassProperties,
     vtkPolyDataConnectivityFilter,
     vtkQuadricDecimation,
@@ -326,7 +326,7 @@ def HasNonVisibleFaces(
     v = pos - fp
     mag = np.linalg.norm(v)
 
-    id_filter = vtkIdFilter()
+    id_filter = vtkGenerateIds()
     id_filter.SetInputData(polydata)
     id_filter.PointIdsOn()
     id_filter.Update()
@@ -345,7 +345,7 @@ def HasNonVisibleFaces(
         select_visible_points.Update()
         output = select_visible_points.GetOutput()
         id_points = numpy_support.vtk_to_numpy(
-            output.GetPointData().GetAbstractArray("vtkIdFilter_Ids")
+            output.GetPointData().GetAbstractArray(id_filter.GetPointIdsArrayName())
         )
         if set_points is None:
             set_points = set(id_points.tolist())
@@ -391,7 +391,7 @@ def RemoveNonVisibleFaces(
     mag = np.linalg.norm(v)
     vn = v / mag
 
-    id_filter = vtkIdFilter()
+    id_filter = vtkGenerateIds()
     id_filter.SetInputData(polydata)
     id_filter.PointIdsOn()
     id_filter.Update()
@@ -410,7 +410,7 @@ def RemoveNonVisibleFaces(
         select_visible_points.Update()
         output = select_visible_points.GetOutput()
         id_points = numpy_support.vtk_to_numpy(
-            output.GetPointData().GetAbstractArray("vtkIdFilter_Ids")
+            output.GetPointData().GetAbstractArray(id_filter.GetPointIdsArrayName())
         )
         if set_points is None:
             set_points = set(id_points.tolist())

@@ -748,7 +748,7 @@ class Viewer(wx.Panel):
             if actor is None:
                 continue
             if isinstance(actor, vtkActor2D):
-                self.ren.AddActor2D(actor)
+                self.ren.AddViewProp(actor)
             else:
                 self.ren.AddActor(actor)
 
@@ -767,7 +767,7 @@ class Viewer(wx.Panel):
             if actor is None:
                 continue
             if isinstance(actor, vtkActor2D):
-                self.ren.RemoveActor2D(actor)
+                self.ren.RemoveViewProp(actor)
             else:
                 self.ren.RemoveActor(actor)
 
