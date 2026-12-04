@@ -380,11 +380,9 @@ class InnerTaskPanel(wx.Panel):
         self.charm_dialog.ShowModal()
 
     def OnImportModel(self, evt=None):
-        path = self._browse_dir(_KEY_M2M_DIR, _("Import an existing m2m model folder"))
+        path = self._select_m2m_folder(_("Import an existing m2m model folder"))
         if not path:
             return
-        self.txt_m2m.SetValue(path)
-        self._autofill_sim_output_dir(path)
         for name in ("final_tissues.nii.gz", "final_tissues.nii"):
             labels = os.path.join(path, name)
             if os.path.isfile(labels):
@@ -783,12 +781,22 @@ class InnerTaskPanel(wx.Panel):
         if path:
             self.charm_dialog.txt_hm_out.SetValue(path)
 
-    def OnBrowseM2M(self, _evt):
-        path = self._browse_dir(_KEY_M2M_DIR, _("Choose m2m_subjectID folder"))
+    def _select_m2m_folder(self, message):
+        try:
+            self.execution.ensure_available()
+            path = self._browse_dir(_KEY_M2M_DIR, message)
+            if path:
+                self.execution.ensure_available()
+        except (RuntimeError, ConnectionError) as exc:
+            wx.MessageBox(str(exc), _("SimNIBS"), wx.ICON_WARNING, self)
+            return None
         if path:
             self.txt_m2m.SetValue(path)
-            self._save_path(_KEY_M2M_DIR, path)
             self._autofill_sim_output_dir(path)
+        return path
+
+    def OnBrowseM2M(self, _evt):
+        self._select_m2m_folder(_("Choose m2m_subjectID folder"))
 
     def OnBrowseSimOutput(self, _evt):
         path = self._browse_dir(_KEY_OUTPUT_DIR, _("Choose simulation output folder"))
