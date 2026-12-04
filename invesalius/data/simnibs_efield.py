@@ -46,7 +46,7 @@ log = logging.getLogger(__name__)
 _HIGHLIGHT_RGB = (255, 165, 0)
 _ARROW_LENGTH = 10.0
 
-_EFIELD_ARRAY_CANDIDATES = ("magnE", "normE", "magnJ", "magn", "E", "scalars")
+_EFIELD_ARRAY_CANDIDATES = ("magnE", "normE", "magn", "E", "scalars")
 
 # Adjustable in the panel
 EFIELD_SAMPLING_MAX_DISTANCE = 6.0
@@ -59,20 +59,31 @@ def ReadEfieldSurface(path):
 
     point_data = polydata.GetPointData()
     scalars = _SelectEfieldArray(point_data)
-    vtk_vectors = point_data.GetVectors()
-    vectors = numpy_support.vtk_to_numpy(vtk_vectors) if vtk_vectors is not None else None
-
-    if scalars is not None:
-        norms = numpy_support.vtk_to_numpy(scalars)
-        if norms.ndim > 1:
-            norms = np.linalg.norm(norms, axis=1)
-    elif vectors is not None:
-        norms = np.linalg.norm(vectors, axis=1)
-    else:
+    if scalars is None:
         raise ValueError(
             "the surface has no point data to colour by (expected the E-field "
             "magnitude, e.g. 'magnE')"
         )
+
+    number_of_points = polydata.GetNumberOfPoints()
+    components = (1, 3) if scalars.GetName() == "E" else (1,)
+    if (
+        scalars.GetNumberOfComponents() not in components
+        or scalars.GetNumberOfTuples() != number_of_points
+    ):
+        raise ValueError("the E-field values must match the surface points and field components")
+    norms = numpy_support.vtk_to_numpy(scalars)
+    if norms.ndim > 1:
+        norms = np.linalg.norm(norms, axis=1)
+
+    vtk_vectors = point_data.GetArray("E")
+    vectors = None
+    if vtk_vectors is not None and vtk_vectors.GetNumberOfComponents() == 3:
+        if vtk_vectors.GetNumberOfTuples() != number_of_points:
+            raise ValueError("the E-field vectors must match the surface points")
+        vectors = numpy_support.vtk_to_numpy(vtk_vectors)
+        if not np.all(np.isfinite(vectors)):
+            raise ValueError("the E-field vectors must contain finite values")
 
     return polydata, np.asarray(norms, dtype=float), vectors
 
@@ -92,6 +103,11 @@ def _ReadEfieldPolyData(path):
         )
     reader.SetFileName(path)
     reader.Update()
+
+    point_data = reader.GetOutput().GetPointData()
+    vectors = point_data.GetArray("E")
+    if vectors is not None and vectors.GetNumberOfComponents() == 3:
+        point_data.SetActiveVectors("E")
 
     _affine, affine_vtk, _img_shift = sl.Slice().get_world_to_invesalius_vtk_affine(inverse=False)
 
@@ -209,18 +225,9 @@ def CreateCutter(polydata):
 
 
 def _SelectEfieldArray(point_data):
-    active = point_data.GetScalars()
-    if active is not None:
-        return active
-
     for name in _EFIELD_ARRAY_CANDIDATES:
         array = point_data.GetArray(name)
         if array is not None:
-            return array
-
-    for i in range(point_data.GetNumberOfArrays()):
-        array = point_data.GetArray(i)
-        if array is not None and array.GetNumberOfComponents() == 1:
             return array
 
     return None
