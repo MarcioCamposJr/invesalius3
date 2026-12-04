@@ -183,7 +183,7 @@ class InnerFoldPanel(wx.Panel):
             (_("Export data"), exporter.TaskPanel),
             (_("Tractography"), tractography.TaskPanel),
             (_("E-Field"), efield.TaskPanel),
-            (_("Simnibs"), simnibs.TaskPanel),
+            (_("SimNIBS"), simnibs.TaskPanel),
             (_("fMRI support"), fmrisupport.TaskPanel),
             # (_("MEP mapping"), mepmapping.TaskPanel), # TODO: Add marker file import and export colored stl
         ]
@@ -224,6 +224,8 @@ class InnerFoldPanel(wx.Panel):
                 self.__id_slice = item.GetId()
             elif name == _("Configure 3D surface"):
                 self.__id_surface = item.GetId()
+            elif panel is simnibs.TaskPanel:
+                self._simnibs_item = item
 
         fold_panel.Expand(fold_panel.GetFoldPanel(0))
         self.fold_panel = fold_panel
@@ -243,6 +245,12 @@ class InnerFoldPanel(wx.Panel):
         Publisher.subscribe(self.OnOverwrite, "Create surface from index")
         Publisher.subscribe(self.OnFoldSurface, "Fold surface task")
         Publisher.subscribe(self.OnFoldExport, "Fold export task")
+        Publisher.subscribe(self.OnFoldSimnibs, "Show SimNIBS task")
+
+    def OnFoldSimnibs(self):
+        Publisher.sendMessage("Show task panel")
+        self.fold_panel.Expand(self._simnibs_item)
+        self.ResizeFPB()
 
     def SetStateProjectClose(self):
         self.fold_panel.Expand(self.fold_panel.GetFoldPanel(0))

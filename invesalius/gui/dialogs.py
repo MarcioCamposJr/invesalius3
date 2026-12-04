@@ -8482,3 +8482,307 @@ class GridConfigDialog(wx.Dialog):
             "points_per_ring": self.spin_points_per_ring.GetValue(),
             "spacing": self.spin_spacing.GetValue(),
         }
+
+
+class _CheckListPopup(wx.ComboPopup):
+    """The ticked list shown when the dropdown opens."""
+
+    def __init__(self, on_check, on_refresh):
+        wx.ComboPopup.__init__(self)
+        self._on_check = on_check
+        self._on_refresh = on_refresh
+        self.listbox = None
+
+    def Create(self, parent):
+        self.listbox = wx.CheckListBox(parent, choices=[])
+        self.listbox.Bind(wx.EVT_CHECKLISTBOX, self._OnCheck)
+        return True
+
+    def GetControl(self):
+        return self.listbox
+
+    def GetStringValue(self):
+        return ", ".join(self.GetCheckedStrings())
+
+    def GetAdjustedSize(self, min_width, pref_height, max_height):
+        # wx measures the popup before showing it
+        self._on_refresh()
+        rows = max(self.listbox.GetCount() if self.listbox else 0, 1)
+        return wx.Size(min_width, min(max_height, 8 + rows * 22))
+
+    def _OnCheck(self, evt):
+        evt.Skip()
+        self._on_check()
+
+    def SetItems(self, names):
+        if self.listbox is not None:
+            self.listbox.Set(list(names))
+
+    def GetCheckedStrings(self):
+        return list(self.listbox.GetCheckedStrings()) if self.listbox else []
+
+    def SetCheckedStrings(self, names):
+        if self.listbox is None:
+            return
+        known = set(self.listbox.GetStrings())
+        self.listbox.SetCheckedStrings([name for name in names if name in known])
+
+
+class CheckCombo(wx.ComboCtrl):
+    """A dropdown where more than one entry can be ticked."""
+
+    def __init__(self, parent, on_change, on_refresh, empty_label):
+        wx.ComboCtrl.__init__(self, parent, style=wx.CB_READONLY)
+        self._on_change = on_change
+        self._empty_label = empty_label
+        self._popup = _CheckListPopup(self._OnCheck, on_refresh)
+        self.SetPopupControl(self._popup)
+        self._ShowChecked()
+
+    def _OnCheck(self):
+        self._ShowChecked()
+        self._on_change()
+
+    def _ShowChecked(self):
+        checked = self.GetChecked()
+        self.SetValue(", ".join(checked) if checked else self._empty_label)
+
+    def SetItems(self, names):
+        """List `names`, keeping whichever of them were already ticked."""
+        checked = [name for name in self.GetChecked() if name in names]
+        self._popup.SetItems(names)
+        self._popup.SetCheckedStrings(checked)
+        self._ShowChecked()
+
+    def GetChecked(self):
+        return self._popup.GetCheckedStrings()
+
+    def SetChecked(self, names):
+        self._popup.SetCheckedStrings(names)
+        self._ShowChecked()
+
+
+class SimnibsHeadModelDialog(wx.Dialog):
+    def __init__(self, parent):
+        super().__init__(
+            parent,
+            title=_("Generate head model (CHARM)"),
+            style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
+        )
+        # HEAD MODEL
+        box_hm = wx.StaticBox(self, -1, _("Head Model (charm)"))
+        sz_hm = wx.StaticBoxSizer(box_hm, wx.VERTICAL)
+
+        self.txt_subject = wx.TextCtrl(self, -1, "")
+        self.txt_t1 = wx.TextCtrl(self, -1, "")
+        self.txt_t2 = wx.TextCtrl(self, -1, "")
+        self.txt_hm_out = wx.TextCtrl(self, -1, "", style=wx.TE_READONLY)
+
+        btn_t1 = wx.Button(self, -1, _("…"), size=wx.Size(28, -1))
+        btn_t2 = wx.Button(self, -1, _("…"), size=wx.Size(28, -1))
+        btn_hm_out = wx.Button(self, -1, _("…"), size=wx.Size(28, -1))
+
+        btn_t1.Bind(wx.EVT_BUTTON, parent.OnBrowseT1)
+        btn_t2.Bind(wx.EVT_BUTTON, parent.OnBrowseT2)
+        btn_hm_out.Bind(wx.EVT_BUTTON, parent.OnBrowseHMOutput)
+
+        g1 = wx.FlexGridSizer(4, 3, 2, 2)
+        g1.AddGrowableCol(1)
+        g1.Add(wx.StaticText(self, -1, _("Subject ID:")), 0, wx.ALIGN_CENTER_VERTICAL)
+        g1.Add(self.txt_subject, 1, wx.EXPAND)
+        g1.AddSpacer(0)
+        g1.Add(wx.StaticText(self, -1, _("T1-weighted:")), 0, wx.ALIGN_CENTER_VERTICAL)
+        g1.Add(self.txt_t1, 1, wx.EXPAND)
+        g1.Add(btn_t1, 0)
+        g1.Add(wx.StaticText(self, -1, _("T2-weighted:")), 0, wx.ALIGN_CENTER_VERTICAL)
+        g1.Add(self.txt_t2, 1, wx.EXPAND)
+        g1.Add(btn_t2, 0)
+        g1.Add(wx.StaticText(self, -1, _("Output dir:")), 0, wx.ALIGN_CENTER_VERTICAL)
+        g1.Add(self.txt_hm_out, 1, wx.EXPAND)
+        g1.Add(btn_hm_out, 0)
+        sz_hm.Add(g1, 0, wx.EXPAND | wx.ALL, 2)
+
+        self.chk_forcerun = wx.CheckBox(self, -1, _("Force re-run (--forcerun)"))
+        self.chk_forcerun.SetToolTip(
+            _(
+                "Create a new folder when the subject folder is not empty.\n"
+                "Required if you want to re-run charm for the same subject."
+            )
+        )
+        sz_hm.Add(self.chk_forcerun, 0, wx.LEFT | wx.BOTTOM, 2)
+
+        self.chk_force_qform = wx.CheckBox(self, -1, _("Force qform (--forceqform)"))
+        self.chk_force_qform.SetValue(True)
+        self.chk_force_qform.SetToolTip(
+            _(
+                "Replace sform with qform in the T1 NIfTI header.\n"
+                "This is what charm itself recommends when it reports a\n"
+                "qform/sform mismatch (the common case).\n\n"
+                "Important: this overwrites the original sform. Neuronavigation\n"
+                "software must then be set up with the SimNIBS-processed T1.nii.gz\n"
+                "from the m2m_<subjectID> folder, not the original input MRI —\n"
+                "otherwise coil pose import/export will be misaligned."
+            )
+        )
+        self.chk_force_qform.Bind(wx.EVT_CHECKBOX, parent.OnForceQform)
+        sz_hm.Add(self.chk_force_qform, 0, wx.LEFT | wx.BOTTOM, 2)
+
+        self.chk_force_sform = wx.CheckBox(self, -1, _("Force sform (--forcesform)"))
+        self.chk_force_sform.SetToolTip(
+            _(
+                "Replace qform with sform in the T1 NIfTI header (strips shears).\n"
+                "Only needed if the qform code is unknown/invalid — charm\n"
+                "recommends Force qform for the common mismatch case instead."
+            )
+        )
+        self.chk_force_sform.Bind(wx.EVT_CHECKBOX, parent.OnForceSform)
+        sz_hm.Add(self.chk_force_sform, 0, wx.LEFT | wx.BOTTOM, 2)
+
+        row_hm = wx.BoxSizer(wx.HORIZONTAL)
+        self.btn_run_charm = wx.Button(self, -1, _("Run head model"), size=wx.Size(110, -1))
+        self.btn_run_charm.Bind(wx.EVT_BUTTON, parent.OnRunCharm)
+        row_hm.Add(self.btn_run_charm, 1, wx.RIGHT, 2)
+        sz_hm.Add(row_hm, 0, wx.EXPAND | wx.ALL, 2)
+
+        main = wx.BoxSizer(wx.VERTICAL)
+        main.Add(sz_hm, 1, wx.EXPAND | wx.ALL, 10)
+        main.Add(self.CreateButtonSizer(wx.CANCEL), 0, wx.ALIGN_RIGHT | wx.ALL, 10)
+        self.SetSizerAndFit(main)
+        self.SetMinSize((480, -1))
+
+
+class SimnibsCoilPoseDialog(wx.Dialog):
+    def __init__(self, parent):
+        super().__init__(
+            parent,
+            title=_("Simulate other coil poses"),
+            style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
+        )
+        sz_sim = wx.BoxSizer(wx.VERTICAL)
+        row_poses = wx.BoxSizer(wx.HORIZONTAL)
+        row_poses.Add(
+            wx.StaticText(self, -1, _("Coil poses:")), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4
+        )
+        self.combo_poses = CheckCombo(
+            self,
+            on_change=parent.OnPoseSelect,
+            on_refresh=parent._refresh_pose_dropdown,
+            empty_label=_("(none — pose below)"),
+        )
+        self.combo_poses.SetToolTip(
+            _(
+                "The coil targets and coil poses of the marker list, which is filled\n"
+                "by loading a marker file — navigation does not have to run.\n"
+                "Tick one to simulate it; tick several to run one simulation per pose,\n"
+                "each written to its own folder named after the marker.\n"
+                "With none ticked the pose below is used, from navigation or a file."
+            )
+        )
+        row_poses.Add(self.combo_poses, 1)
+        sz_sim.Add(row_poses, 0, wx.EXPAND | wx.ALL, 2)
+
+        # matsimnibs display
+        sz_sim.Add(wx.StaticText(self, -1, _("Coil pose (matsimnibs):")), 0, wx.LEFT | wx.TOP, 2)
+        self.txt_mat = wx.TextCtrl(
+            self,
+            -1,
+            "",
+            style=wx.TE_MULTILINE | wx.TE_READONLY | wx.HSCROLL,
+            size=wx.Size(-1, 72),
+        )
+        sz_sim.Add(self.txt_mat, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 2)
+
+        row_pose = wx.BoxSizer(wx.HORIZONTAL)
+        self.btn_lock = wx.Button(self, -1, _("Lock current coil pose"), size=wx.Size(160, -1))
+        self.btn_lock.Bind(wx.EVT_BUTTON, parent.OnLockPose)
+        row_pose.Add(self.btn_lock, 0, wx.RIGHT, 2)
+
+        self.btn_load_pose = wx.Button(self, -1, _("Load coil pose"), size=wx.Size(130, -1))
+        self.btn_load_pose.SetToolTip(
+            _(
+                "Load a 4x4 coil pose (matsimnibs) matrix from a text file,\n"
+                "as an alternative to receiving one from neuronavigation.\n"
+            )
+        )
+        self.btn_load_pose.Bind(wx.EVT_BUTTON, parent.OnLoadCoilPose)
+        row_pose.Add(self.btn_load_pose, 0)
+        sz_sim.Add(row_pose, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 2)
+
+        self.chk_overwrite = wx.CheckBox(self, -1, _("Use selected output folder when empty"))
+        self.chk_overwrite.SetValue(True)
+        self.chk_overwrite.SetToolTip(
+            _(
+                "Existing files are preserved. A new sibling folder is used when the selected folder is not empty. Uncheck to always create a new folder."
+            )
+        )
+        sz_sim.Add(self.chk_overwrite, 0, wx.ALL, 2)
+
+        row_sim = wx.BoxSizer(wx.HORIZONTAL)
+        self.btn_run_sim = wx.Button(self, -1, _("Run simulation"), size=wx.Size(110, -1))
+        self.btn_run_sim.Enable(False)
+        self.btn_run_sim.Bind(wx.EVT_BUTTON, parent.OnRunSimulation)
+        row_sim.Add(self.btn_run_sim, 1, wx.RIGHT, 2)
+        sz_sim.Add(row_sim, 0, wx.EXPAND | wx.ALL, 2)
+
+        main = wx.BoxSizer(wx.VERTICAL)
+        main.Add(sz_sim, 1, wx.EXPAND | wx.ALL, 10)
+        main.Add(self.CreateButtonSizer(wx.CANCEL), 0, wx.ALIGN_RIGHT | wx.ALL, 10)
+        self.SetSizerAndFit(main)
+        self.SetMinSize((480, -1))
+
+
+class SimnibsTargetSimulationDialog(wx.Dialog):
+    def __init__(self, parent, marker, model, coil, didt):
+        super().__init__(parent, title=_("New E-field simulation"))
+        main = wx.BoxSizer(wx.VERTICAL)
+        summary = wx.StaticText(
+            self, label=_("Target: {}\nHead model: {}\nCoil: {}").format(marker.label, model, coil)
+        )
+        summary.Wrap(420)
+        main.Add(summary, 0, wx.EXPAND | wx.ALL, 12)
+        main.Add(wx.StaticText(self, label=_("Intensity dI/dt (A/s):")), 0, wx.LEFT | wx.RIGHT, 12)
+        self.txt_didt = wx.TextCtrl(self, value=str(didt))
+        main.Add(self.txt_didt, 0, wx.EXPAND | wx.ALL, 12)
+        main.Add(self.CreateButtonSizer(wx.OK | wx.CANCEL), 0, wx.ALIGN_RIGHT | wx.ALL, 12)
+        self.FindWindowById(wx.ID_OK).SetLabel(_("Calculate E-field"))
+        self.Bind(wx.EVT_BUTTON, self.OnCalculate, id=wx.ID_OK)
+        self.SetSizerAndFit(main)
+        self.SetMinSize((440, -1))
+
+    def OnCalculate(self, evt):
+        try:
+            self.didt = float(self.txt_didt.GetValue())
+            if not np.isfinite(self.didt):
+                raise ValueError
+        except ValueError:
+            wx.MessageBox(
+                _("dI/dt must be a finite number."), _("Input error"), wx.ICON_WARNING, self
+            )
+            return
+        self.EndModal(wx.ID_OK)
+
+
+class SimnibsTargetEditDialog(wx.MessageDialog):
+    def __init__(self, parent, count):
+        super().__init__(
+            parent,
+            _(
+                "Changing this target's position or orientation will remove its {} simulation(s) from the list. Result files will be kept on disk. Continue?"
+            ).format(count),
+            _("Remove target simulations?"),
+            wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
+        )
+        self.SetYesNoLabels(_("Change and remove simulations"), _("Cancel"))
+
+
+class SimnibsImportTissuesDialog(wx.MessageDialog):
+    def __init__(self, parent):
+        super().__init__(
+            parent,
+            _(
+                "The head model is ready. Import its tissue surfaces into the current project?\n\nUse the model's processed T1.nii.gz as the project image. If a different image is open, open the processed T1 first and choose Import model. Existing masks and surfaces will be kept."
+            ),
+            _("Import generated tissues?"),
+            wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION,
+        )
+        self.SetYesNoLabels(_("Import tissue surfaces"), _("Later"))

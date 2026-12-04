@@ -3291,6 +3291,7 @@ class MarkersPanel(wx.Panel, ColumnSorterMixin):
         Publisher.subscribe(self._UnsetPointOfInterest, "Unset point of interest")
         Publisher.subscribe(self._UpdateMarkerLabel, "Update marker label")
         Publisher.subscribe(self._UpdateMEP, "Update marker mep")
+        Publisher.subscribe(self.ConfirmCoilTargetEdit, "Confirm coil target edit")
 
         Publisher.subscribe(self.SetBrainTarget, "Set brain targets")
         # Publisher.subscribe(self.SetVectorField, "Set vector field")
@@ -3575,6 +3576,9 @@ class MarkersPanel(wx.Panel, ColumnSorterMixin):
 
         menu_id.AppendSeparator()
 
+        if is_coil_target:
+            menu_id.AppendSubMenu(self.CreateSimnibsMenu(focused_marker), _("E-field"))
+
         # Show 'Set as target'/'Unset target' menu item only if the marker is a coil target.
         if is_coil_target:
             # 'Create target grid' menu item for coil targets.
@@ -3677,6 +3681,66 @@ class MarkersPanel(wx.Panel, ColumnSorterMixin):
 
         self.PopupMenu(menu_id)
         menu_id.Destroy()
+
+    def CreateSimnibsMenu(self, marker):
+        states = []
+        Publisher.sendMessage_no_hook(
+            "Request SimNIBS target readiness", marker=marker, callback=states.append
+        )
+        state = states[0] if states else {"ready": False, "reason": _("SimNIBS is not available.")}
+        menu = wx.Menu()
+        new = menu.Append(wx.ID_ANY, _("New simulation..."))
+        new.Enable(state["ready"])
+        menu.Bind(
+            wx.EVT_MENU,
+            lambda evt: Publisher.sendMessage_no_hook(
+                "SimNIBS: New target simulation", marker=marker
+            ),
+            new,
+        )
+        if not state["ready"]:
+            reason = menu.Append(wx.ID_ANY, state["reason"].replace("\n", " "))
+            reason.Enable(False)
+        configure = menu.Append(wx.ID_ANY, _("Configure SimNIBS..."))
+        menu.Bind(wx.EVT_MENU, lambda evt: Publisher.sendMessage("Show SimNIBS task"), configure)
+        if marker.efield_simulations:
+            menu.AppendSeparator()
+        totals = {}
+        for record in marker.efield_simulations:
+            key = (os.path.basename(record["coil"]), record["didt"])
+            totals[key] = totals.get(key, 0) + 1
+        occurrences = {}
+        for record in marker.efield_simulations:
+            key = (os.path.basename(record["coil"]), record["didt"])
+            occurrences[key] = occurrences.get(key, 0) + 1
+            label = f"{os.path.splitext(key[0])[0]} - {key[1]:g} A/s"
+            if totals[key] > 1:
+                label += f" ({occurrences[key]})"
+            status = record.get("status")
+            if status != "completed":
+                label += " - " + {
+                    "running": _("Calculating..."),
+                    "failed": _("Failed"),
+                    "cancelled": _("Discarded"),
+                }.get(status, _("Unavailable"))
+            item = menu.AppendCheckItem(wx.ID_ANY, label.replace("&", "&&"))
+            item.Enable(status == "completed")
+            item.Check(record["id"] == state.get("active_result"))
+            menu.Bind(
+                wx.EVT_MENU,
+                lambda evt, simulation_id=record["id"]: Publisher.sendMessage_no_hook(
+                    "SimNIBS: Show target simulation", marker=marker, simulation_id=simulation_id
+                ),
+                item,
+            )
+        return menu
+
+    def ConfirmCoilTargetEdit(self, marker, callback):
+        dialog = dlg.SimnibsTargetEditDialog(self, len(marker.efield_simulations))
+        try:
+            callback(dialog.ShowModal() == wx.ID_YES)
+        finally:
+            dialog.Destroy()
 
     def OnMouseRightDownBrainTargets(self, evt):
         if not self.currently_focused_marker:
@@ -5015,9 +5079,11 @@ class MarkersPanel(wx.Panel, ColumnSorterMixin):
 
         if dialog.ShowModal() == wx.ID_OK:
             orientation = dialog.GetValue()
-            Publisher.sendMessage(
-                "Update target orientation", target_id=marker_id, orientation=list(orientation)
-            )
+            marker = self.markers.list[list_index]
+            if np.array_equal(marker.orientation, orientation) or marker.confirm_pose_edit():
+                Publisher.sendMessage(
+                    "Update target orientation", target_id=marker_id, orientation=list(orientation)
+                )
         dialog.Destroy()
 
     def AddPeeledSurface(self, flag, actor):

@@ -34,7 +34,9 @@ import invesalius.session as ses
 import invesalius.utils as utils
 from invesalius.data import imagedata_utils, simnibs_efield
 from invesalius.data.simnibs_controller import SimnibsController
+from invesalius.gui import dialogs as dlg
 from invesalius.i18n import tr as _
+from invesalius.project import Project
 from invesalius.pubsub import pub as Publisher
 
 log = logging.getLogger(__name__)
@@ -194,84 +196,6 @@ def _label_info(present_labels: list) -> dict:
     return result
 
 
-class _CheckListPopup(wx.ComboPopup):
-    """The ticked list shown when the dropdown opens."""
-
-    def __init__(self, on_check, on_refresh):
-        wx.ComboPopup.__init__(self)
-        self._on_check = on_check
-        self._on_refresh = on_refresh
-        self.listbox = None
-
-    def Create(self, parent):
-        self.listbox = wx.CheckListBox(parent, choices=[])
-        self.listbox.Bind(wx.EVT_CHECKLISTBOX, self._OnCheck)
-        return True
-
-    def GetControl(self):
-        return self.listbox
-
-    def GetStringValue(self):
-        return ", ".join(self.GetCheckedStrings())
-
-    def GetAdjustedSize(self, min_width, pref_height, max_height):
-        # wx measures the popup before showing it
-        self._on_refresh()
-        rows = max(self.listbox.GetCount() if self.listbox else 0, 1)
-        return wx.Size(min_width, min(max_height, 8 + rows * 22))
-
-    def _OnCheck(self, evt):
-        evt.Skip()
-        self._on_check()
-
-    def SetItems(self, names):
-        if self.listbox is not None:
-            self.listbox.Set(list(names))
-
-    def GetCheckedStrings(self):
-        return list(self.listbox.GetCheckedStrings()) if self.listbox else []
-
-    def SetCheckedStrings(self, names):
-        if self.listbox is None:
-            return
-        known = set(self.listbox.GetStrings())
-        self.listbox.SetCheckedStrings([name for name in names if name in known])
-
-
-class CheckCombo(wx.ComboCtrl):
-    """A dropdown where more than one entry can be ticked."""
-
-    def __init__(self, parent, on_change, on_refresh, empty_label):
-        wx.ComboCtrl.__init__(self, parent, style=wx.CB_READONLY)
-        self._on_change = on_change
-        self._empty_label = empty_label
-        self._popup = _CheckListPopup(self._OnCheck, on_refresh)
-        self.SetPopupControl(self._popup)
-        self._ShowChecked()
-
-    def _OnCheck(self):
-        self._ShowChecked()
-        self._on_change()
-
-    def _ShowChecked(self):
-        checked = self.GetChecked()
-        self.SetValue(", ".join(checked) if checked else self._empty_label)
-
-    def SetItems(self, names):
-        """List `names`, keeping whichever of them were already ticked."""
-        checked = [name for name in self.GetChecked() if name in names]
-        self._popup.SetItems(names)
-        self._popup.SetCheckedStrings(checked)
-        self._ShowChecked()
-
-    def GetChecked(self):
-        return self._popup.GetCheckedStrings()
-
-    def SetChecked(self, names):
-        self._popup.SetCheckedStrings(names)
-        self._ShowChecked()
-
-
 _SIM_OUT_PREFIX = "simnibs_simulation"
 _MAX_TARGET_NAME = 40
 
@@ -333,6 +257,8 @@ class InnerTaskPanel(wx.Panel):
         self._matsimnibs = None
         self._latest_matsimnibs = None
         self.execution = SimnibsController()
+        self._active_simulation_id = None
+        self._active_target_uuid = None
         # Coil poses of the marker list, as {display name: marker}.
         self._pose_markers: dict = {}
         # False once the user picks a simulation output folder by hand.
@@ -348,10 +274,20 @@ class InnerTaskPanel(wx.Panel):
         self._painted_distance = simnibs_efield.EFIELD_SAMPLING_MAX_DISTANCE
         self._pulse_timer = wx.Timer(self)
         self.Bind(wx.EVT_TIMER, self._OnPulse, self._pulse_timer)
+        self.Bind(wx.EVT_WINDOW_DESTROY, self._on_destroy)
 
         self._subscribe()
         self._build_ui()
         self._restore_paths()
+
+    def _on_destroy(self, evt):
+        if evt.GetEventObject() is self:
+            self._StopPulse()
+            Publisher.unsubscribe_owner(self)
+            self.execution.reset()
+            if self._active_target_uuid is not None:
+                Publisher.sendMessage(TOPIC_REMOVE_EFIELD)
+        evt.Skip()
 
     def _subscribe(self):
         Publisher.subscribe(self._on_efield_loaded, TOPIC_EFIELD_LOADED)
@@ -366,6 +302,150 @@ class InnerTaskPanel(wx.Panel):
         Publisher.subscribe(self._on_remote_connection, "Remote connection changed")
         Publisher.subscribe(self._on_close_project, "Close project data")
         Publisher.subscribe(self._on_open_nifti, "SimNIBS open nifti")
+        Publisher.subscribe(self._on_project_state, "Enable state project")
+        Publisher.subscribe(self._on_target_readiness, "Request SimNIBS target readiness")
+        Publisher.subscribe(self.OnNewTargetSimulation, "SimNIBS: New target simulation")
+        Publisher.subscribe(self.OnShowTargetSimulation, "SimNIBS: Show target simulation")
+        Publisher.subscribe(self._on_target_simulations_removed, "Coil target simulations removed")
+        Publisher.subscribe(self._on_target_simulations_removed, "Delete marker")
+        Publisher.subscribe(self._on_markers_deleted, "Delete markers")
+
+    def _on_project_state(self, state):
+        if not state:
+            return
+        config = Project().simnibs.get("configuration", {})
+        self.txt_m2m.SetValue(config.get(_KEY_M2M_DIR, ""))
+        self._m2m_path = self.txt_m2m.GetValue() or None
+        self._sim_output_is_auto = not bool(config.get(_KEY_OUTPUT_DIR))
+        self.txt_sim_out.SetValue(config.get(_KEY_OUTPUT_DIR, ""))
+        if config.get(_KEY_COIL_FILE):
+            self._select_coil_path(config[_KEY_COIL_FILE])
+        self._autofill_sim_output_dir()
+
+    def _on_target_readiness(self, marker, callback):
+        reason = ""
+        if not self.txt_m2m.GetValue().strip():
+            reason = _("Select a head model in the SimNIBS panel.")
+        elif not self._selected_coil_path():
+            reason = _("Select a SimNIBS coil model.")
+        else:
+            try:
+                self.execution.ensure_available()
+                if _matsimnibs_from_coord(marker.coordinate) is None:
+                    reason = _("The project has no affine matrix.")
+            except (RuntimeError, ConnectionError, TypeError, ValueError) as exc:
+                reason = str(exc)
+        callback(
+            {"ready": not reason, "reason": reason, "active_result": self._active_simulation_id}
+        )
+
+    def OnNewTargetSimulation(self, marker):
+        from invesalius.data.markers.marker import MarkerType
+
+        if marker.marker_type != MarkerType.COIL_TARGET:
+            return
+        state = []
+        self._on_target_readiness(marker, state.append)
+        if not state[0]["ready"]:
+            wx.MessageBox(state[0]["reason"], _("SimNIBS"), wx.ICON_WARNING)
+            return
+        coil = self._selected_coil_path()
+        model = self.txt_m2m.GetValue().strip()
+        dialog = dlg.SimnibsTargetSimulationDialog(
+            self, marker, os.path.basename(model), _coil_model_name(coil), self.txt_didt.GetValue()
+        )
+        try:
+            if dialog.ShowModal() != wx.ID_OK:
+                return
+            mat = _matsimnibs_from_coord(marker.coordinate)
+            if mat is None:
+                self._warn_no_affine()
+                return
+            output = self._output_dir_for(self.txt_sim_out.GetValue().strip(), marker.label, True)
+            if not output:
+                raise ValueError(_("Select an output folder in the SimNIBS panel."))
+            self.execution.start_target(
+                marker,
+                m2m_dir=model,
+                output_dir=output,
+                coil=coil,
+                didt=dialog.didt,
+                overwrite=False,
+                matsimnibs=mat.tolist(),
+            )
+        except (RuntimeError, ConnectionError, TypeError, ValueError) as exc:
+            wx.MessageBox(str(exc), _("SimNIBS"), wx.ICON_WARNING)
+            return
+        finally:
+            dialog.Destroy()
+        self.gauge_job.SetValue(0)
+        self.lbl_job.SetLabel(_("Calculating E-field for {}...").format(marker.label))
+        self.btn_cancel_job.Enable(True)
+
+    def OnShowTargetSimulation(self, marker, simulation_id):
+        record = next(
+            (item for item in marker.efield_simulations if item["id"] == simulation_id), None
+        )
+        if record is None or record.get("status") != "completed":
+            return
+        if not np.array_equal(marker.coordinate, record["pose"]):
+            marker.clear_efield_simulations()
+            return
+        path = record["filepath"]
+        if not os.path.isfile(path):
+            wx.MessageBox(
+                _("The simulation file is not accessible:\n{}").format(path),
+                _("SimNIBS"),
+                wx.ICON_WARNING,
+            )
+            return
+        if self._load_efield_result(path):
+            self._active_simulation_id = record["id"]
+            self._active_target_uuid = marker.marker_uuid
+
+    def _on_target_simulations_removed(self, marker):
+        self.execution.queue[:] = [
+            run for run in self.execution.queue if run.get("marker") is not marker
+        ]
+        if marker.marker_uuid == self._active_target_uuid:
+            self.OnRemove(None)
+
+    def _on_markers_deleted(self, markers):
+        for marker in markers:
+            self._on_target_simulations_removed(marker)
+
+    def OnHeadModelDialog(self, evt=None):
+        self.charm_dialog.ShowModal()
+
+    def OnOtherPoses(self, evt=None):
+        self._refresh_pose_dropdown()
+        self.pose_dialog.ShowModal()
+
+    def OnImportModel(self, evt=None):
+        path = self._browse_dir(_KEY_M2M_DIR, _("Import an existing m2m model folder"))
+        if not path:
+            return
+        self.txt_m2m.SetValue(path)
+        self._m2m_path = path
+        self._autofill_sim_output_dir(path)
+        for name in ("final_tissues.nii.gz", "final_tissues.nii"):
+            labels = os.path.join(path, name)
+            if os.path.isfile(labels):
+                self._load_tissue_surfaces(labels)
+                return
+        wx.MessageBox(
+            _(
+                "Model selected. No final_tissues.nii.gz or final_tissues.nii was found to import tissue surfaces."
+            ),
+            _("SimNIBS"),
+            wx.ICON_INFORMATION,
+        )
+
+    def OnCancelJob(self, evt=None):
+        if self.execution.running == "charm":
+            self.OnCancelCharm(evt)
+        else:
+            self.OnCancelSimulation(evt)
 
     def _accept_response(self, request_id, kinds):
         if request_id is None and self.execution.running is not None:
@@ -384,7 +464,12 @@ class InnerTaskPanel(wx.Panel):
     def _on_open_nifti(self, filepath, request_id=None):
         if request_id is not None and request_id == self.execution.completed_request_id:
             self.execution.completed_request_id = None
-            Publisher.sendMessage("Open other files", filepath=filepath)
+            dialog = dlg.SimnibsImportTissuesDialog(self)
+            try:
+                if dialog.ShowModal() == wx.ID_YES:
+                    self._load_tissue_surfaces(filepath)
+            finally:
+                dialog.Destroy()
 
     def _on_close_project(self):
         try:
@@ -401,29 +486,21 @@ class InnerTaskPanel(wx.Panel):
         self._sim_output_is_auto = True
         self._pose_markers.clear()
         self._mask_index_by_name.clear()
-        self.combo_poses.SetItems([])
+        self.pose_dialog.combo_poses.SetItems([])
         self.txt_m2m.SetValue("")
         self.txt_sim_out.SetValue("")
         self._show_pose_source()
         self._on_efield_painted([], [])
-        self.btn_run_sim.Enable(False)
-        self.btn_cancel_sim.Enable(False)
-        self.btn_run_charm.Enable(True)
-        self.btn_cancel_charm.Enable(False)
-        for gauge in (self.gauge_charm, self.gauge_sim, self.gauge_efield):
-            gauge.SetValue(0)
-        self.lbl_charm.SetLabel(_("When ready: "))
-        self.lbl_sim.SetLabel(_("Load head surfaces first."))
+        self.pose_dialog.btn_run_sim.Enable(False)
+        self.btn_cancel_job.Enable(False)
+        self.charm_dialog.btn_run_charm.Enable(True)
+        self.gauge_job.SetValue(0)
+        self.lbl_job.SetLabel(_("Select a head model, coil and target to simulate."))
 
     def _on_remote_connection(self, connected):
         if not connected and self.execution.running is not None:
             self._StopPulse()
-            label = {
-                "charm": self.lbl_charm,
-                "sim": self.lbl_sim,
-                "convert": self.lbl_efield,
-            }[self.execution.running]
-            label.SetLabel(_("Remote connection lost. Waiting for reconnection…"))
+            self.lbl_job.SetLabel(_("Remote connection lost. Waiting for reconnection…"))
 
     def _start_execution(self, kind, **request):
         try:
@@ -434,102 +511,18 @@ class InnerTaskPanel(wx.Panel):
         return True
 
     def _build_ui(self):
-        # HEAD MODEL
-        box_hm = wx.StaticBox(self, -1, _("Head Model (charm)"))
-        sz_hm = wx.StaticBoxSizer(box_hm, wx.VERTICAL)
-
-        self.txt_subject = wx.TextCtrl(self, -1, "")
-        self.txt_t1 = wx.TextCtrl(self, -1, "")
-        self.txt_t2 = wx.TextCtrl(self, -1, "")
-        self.txt_hm_out = wx.TextCtrl(self, -1, "", style=wx.TE_READONLY)
-
-        btn_t1 = wx.Button(self, -1, _("…"), size=wx.Size(28, -1))
-        btn_t2 = wx.Button(self, -1, _("…"), size=wx.Size(28, -1))
-        btn_hm_out = wx.Button(self, -1, _("…"), size=wx.Size(28, -1))
-
-        btn_t1.Bind(wx.EVT_BUTTON, self.OnBrowseT1)
-        btn_t2.Bind(wx.EVT_BUTTON, self.OnBrowseT2)
-        btn_hm_out.Bind(wx.EVT_BUTTON, self.OnBrowseHMOutput)
-
-        g1 = wx.FlexGridSizer(4, 3, 2, 2)
-        g1.AddGrowableCol(1)
-        g1.Add(wx.StaticText(self, -1, _("Subject ID:")), 0, wx.ALIGN_CENTER_VERTICAL)
-        g1.Add(self.txt_subject, 1, wx.EXPAND)
-        g1.AddSpacer(0)
-        g1.Add(wx.StaticText(self, -1, _("T1-weighted:")), 0, wx.ALIGN_CENTER_VERTICAL)
-        g1.Add(self.txt_t1, 1, wx.EXPAND)
-        g1.Add(btn_t1, 0)
-        g1.Add(wx.StaticText(self, -1, _("T2-weighted:")), 0, wx.ALIGN_CENTER_VERTICAL)
-        g1.Add(self.txt_t2, 1, wx.EXPAND)
-        g1.Add(btn_t2, 0)
-        g1.Add(wx.StaticText(self, -1, _("Output dir:")), 0, wx.ALIGN_CENTER_VERTICAL)
-        g1.Add(self.txt_hm_out, 1, wx.EXPAND)
-        g1.Add(btn_hm_out, 0)
-        sz_hm.Add(g1, 0, wx.EXPAND | wx.ALL, 2)
-
-        self.chk_forcerun = wx.CheckBox(self, -1, _("Force re-run (--forcerun)"))
-        self.chk_forcerun.SetToolTip(
-            _(
-                "Overwrite an existing m2m_<subjectID> folder.\n"
-                "Required if you want to re-run charm for the same subject."
-            )
-        )
-        sz_hm.Add(self.chk_forcerun, 0, wx.LEFT | wx.BOTTOM, 2)
-
-        self.chk_force_qform = wx.CheckBox(self, -1, _("Force qform (--forceqform)"))
-        self.chk_force_qform.SetValue(True)
-        self.chk_force_qform.SetToolTip(
-            _(
-                "Replace sform with qform in the T1 NIfTI header.\n"
-                "This is what charm itself recommends when it reports a\n"
-                "qform/sform mismatch (the common case).\n\n"
-                "Important: this overwrites the original sform. Neuronavigation\n"
-                "software must then be set up with the SimNIBS-processed T1.nii.gz\n"
-                "from the m2m_<subjectID> folder, not the original input MRI —\n"
-                "otherwise coil pose import/export will be misaligned."
-            )
-        )
-        self.chk_force_qform.Bind(wx.EVT_CHECKBOX, self.OnForceQform)
-        sz_hm.Add(self.chk_force_qform, 0, wx.LEFT | wx.BOTTOM, 2)
-
-        self.chk_force_sform = wx.CheckBox(self, -1, _("Force sform (--forcesform)"))
-        self.chk_force_sform.SetToolTip(
-            _(
-                "Replace qform with sform in the T1 NIfTI header (strips shears).\n"
-                "Only needed if the qform code is unknown/invalid — charm\n"
-                "recommends Force qform for the common mismatch case instead."
-            )
-        )
-        self.chk_force_sform.Bind(wx.EVT_CHECKBOX, self.OnForceSform)
-        sz_hm.Add(self.chk_force_sform, 0, wx.LEFT | wx.BOTTOM, 2)
-
-        row_hm = wx.BoxSizer(wx.HORIZONTAL)
-        self.btn_run_charm = wx.Button(self, -1, _("Run head model"), size=wx.Size(110, -1))
-        self.btn_cancel_charm = wx.Button(self, -1, _("Cancel"), size=wx.Size(60, -1))
-        self.btn_cancel_charm.Enable(False)
-        self.btn_run_charm.Bind(wx.EVT_BUTTON, self.OnRunCharm)
-        self.btn_cancel_charm.Bind(wx.EVT_BUTTON, self.OnCancelCharm)
-        row_hm.Add(self.btn_run_charm, 1, wx.RIGHT, 2)
-        row_hm.Add(self.btn_cancel_charm, 0)
-        sz_hm.Add(row_hm, 0, wx.EXPAND | wx.ALL, 2)
-
-        self.gauge_charm = wx.Gauge(self, -1, 100)
-        self.lbl_charm = wx.StaticText(self, -1, _("When ready: "))
-        sz_hm.Add(self.gauge_charm, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 2)
-        sz_hm.Add(self.lbl_charm, 0, wx.LEFT | wx.BOTTOM, 2)
-
-        self.btn_load_tissues = wx.Button(self, -1, _("Load tissue surfaces"))
-        self.btn_load_tissues.SetToolTip(
-            _(
-                "Select a tissue-label NIfTI from the m2m folder,\n"
-                "create one InVesalius mask per label and generate VTK surfaces."
-            )
-        )
-        self.btn_load_tissues.Bind(wx.EVT_BUTTON, self.OnLoadTissueSurfaces)
-        sz_hm.Add(self.btn_load_tissues, 0, wx.ALL, 2)
+        self.charm_dialog = dlg.SimnibsHeadModelDialog(self)
+        self.pose_dialog = dlg.SimnibsCoilPoseDialog(self)
+        model_actions = wx.BoxSizer(wx.HORIZONTAL)
+        btn_charm = wx.Button(self, label=_("Generate model (CHARM)..."))
+        btn_charm.Bind(wx.EVT_BUTTON, self.OnHeadModelDialog)
+        btn_import = wx.Button(self, label=_("Import model..."))
+        btn_import.Bind(wx.EVT_BUTTON, self.OnImportModel)
+        model_actions.Add(btn_charm, 1, wx.RIGHT, 4)
+        model_actions.Add(btn_import, 1)
 
         # TMS SIMULATION
-        box_sim = wx.StaticBox(self, -1, _("TMS Simulation"))
+        box_sim = wx.StaticBox(self, -1, _("SimNIBS configuration"))
         sz_sim = wx.StaticBoxSizer(box_sim, wx.VERTICAL)
 
         self.txt_m2m = wx.TextCtrl(self, -1, "", style=wx.TE_READONLY)
@@ -569,91 +562,19 @@ class InnerTaskPanel(wx.Panel):
         g2.Add(wx.StaticText(self, -1, _("Coil model:")), 0, wx.ALIGN_CENTER_VERTICAL)
         g2.Add(self.cmb_coil, 1, wx.EXPAND)
         g2.Add(btn_coil, 0)
-        g2.Add(wx.StaticText(self, -1, _("dI/dt (A/s):")), 0, wx.ALIGN_CENTER_VERTICAL)
+        g2.Add(wx.StaticText(self, -1, _("Default dI/dt (A/s):")), 0, wx.ALIGN_CENTER_VERTICAL)
         g2.Add(self.txt_didt, 1, wx.EXPAND)
         g2.AddSpacer(0)
         sz_sim.Add(g2, 0, wx.EXPAND | wx.ALL, 2)
-
-        self.chk_overwrite = wx.CheckBox(self, -1, _("Overwrite previous results"))
-        self.chk_overwrite.SetValue(True)
-        self.chk_overwrite.SetToolTip(
-            _(
-                "The output folder is named after the coil target and the coil\n"
-                "model, so changing either already gives a folder of its own.\n"
-                "This only decides what an exact repeat does.\n"
-                "On: the folder is emptied first, keeping the latest result only.\n"
-                "Off: the repeat runs beside it, in a folder stamped with the\n"
-                "time SimNIBS started it — the same stamp it puts on the .mat\n"
-                "and .log inside."
-            )
+        reference = wx.StaticText(
+            self, label=_("Use the selected model's processed T1.nii.gz as the project image.")
         )
-        sz_sim.Add(self.chk_overwrite, 0, wx.ALL, 2)
+        reference.Wrap(330)
+        sz_sim.Add(reference, 0, wx.EXPAND | wx.ALL, 2)
 
-        row_poses = wx.BoxSizer(wx.HORIZONTAL)
-        row_poses.Add(
-            wx.StaticText(self, -1, _("Coil poses:")), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4
-        )
-        self.combo_poses = CheckCombo(
-            self,
-            on_change=self.OnPoseSelect,
-            on_refresh=self._refresh_pose_dropdown,
-            empty_label=_("(none — pose below)"),
-        )
-        self.combo_poses.SetToolTip(
-            _(
-                "The coil targets and coil poses of the marker list, which is filled\n"
-                "by loading a marker file — navigation does not have to run.\n"
-                "Tick one to simulate it; tick several to run one simulation per pose,\n"
-                "each written to its own folder named after the marker.\n"
-                "With none ticked the pose below is used, from navigation or a file."
-            )
-        )
-        row_poses.Add(self.combo_poses, 1)
-        sz_sim.Add(row_poses, 0, wx.EXPAND | wx.ALL, 2)
-
-        # matsimnibs display
-        sz_sim.Add(wx.StaticText(self, -1, _("Coil pose (matsimnibs):")), 0, wx.LEFT | wx.TOP, 2)
-        self.txt_mat = wx.TextCtrl(
-            self,
-            -1,
-            "",
-            style=wx.TE_MULTILINE | wx.TE_READONLY | wx.HSCROLL,
-            size=wx.Size(-1, 72),
-        )
-        self._show_pose_source()
-        sz_sim.Add(self.txt_mat, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 2)
-
-        row_pose = wx.BoxSizer(wx.HORIZONTAL)
-        self.btn_lock = wx.Button(self, -1, _("Lock current coil pose"), size=wx.Size(160, -1))
-        self.btn_lock.Bind(wx.EVT_BUTTON, self.OnLockPose)
-        row_pose.Add(self.btn_lock, 0, wx.RIGHT, 2)
-
-        self.btn_load_pose = wx.Button(self, -1, _("Load coil pose"), size=wx.Size(130, -1))
-        self.btn_load_pose.SetToolTip(
-            _(
-                "Load a 4x4 coil pose (matsimnibs) matrix from a text file,\n"
-                "as an alternative to receiving one from neuronavigation.\n"
-            )
-        )
-        self.btn_load_pose.Bind(wx.EVT_BUTTON, self.OnLoadCoilPose)
-        row_pose.Add(self.btn_load_pose, 0)
-        sz_sim.Add(row_pose, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 2)
-
-        row_sim = wx.BoxSizer(wx.HORIZONTAL)
-        self.btn_run_sim = wx.Button(self, -1, _("Run simulation"), size=wx.Size(110, -1))
-        self.btn_cancel_sim = wx.Button(self, -1, _("Cancel"), size=wx.Size(60, -1))
-        self.btn_run_sim.Enable(False)
-        self.btn_cancel_sim.Enable(False)
-        self.btn_run_sim.Bind(wx.EVT_BUTTON, self.OnRunSimulation)
-        self.btn_cancel_sim.Bind(wx.EVT_BUTTON, self.OnCancelSimulation)
-        row_sim.Add(self.btn_run_sim, 1, wx.RIGHT, 2)
-        row_sim.Add(self.btn_cancel_sim, 0)
-        sz_sim.Add(row_sim, 0, wx.EXPAND | wx.ALL, 2)
-
-        self.gauge_sim = wx.Gauge(self, -1, 100)
-        self.lbl_sim = wx.StaticText(self, -1, _("Load head surfaces first."))
-        sz_sim.Add(self.gauge_sim, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 2)
-        sz_sim.Add(self.lbl_sim, 0, wx.LEFT | wx.BOTTOM, 2)
+        btn_other_poses = wx.Button(self, label=_("Other coil poses..."))
+        btn_other_poses.Bind(wx.EVT_BUTTON, self.OnOtherPoses)
+        sz_sim.Add(btn_other_poses, 0, wx.ALL, 2)
 
         # E-FIELD VISUALIZATION
         box_ef = wx.StaticBox(self, -1, _("E-field Visualization"))
@@ -663,7 +584,7 @@ class InnerTaskPanel(wx.Panel):
         row_surf.Add(
             wx.StaticText(self, -1, _("Surface:")), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4
         )
-        self.combo_surface = CheckCombo(
+        self.combo_surface = dlg.CheckCombo(
             self,
             on_change=self.OnSurfaceSelect,
             on_refresh=self._refresh_surface_dropdown,
@@ -715,9 +636,7 @@ class InnerTaskPanel(wx.Panel):
         self.btn_load_efield.Bind(wx.EVT_BUTTON, self.OnLoadEfieldResult)
         sz_ef.Add(self.btn_load_efield, 0, wx.ALL, 2)
 
-        self.gauge_efield = wx.Gauge(self, -1, 100)
         self.lbl_efield = wx.StaticText(self, -1, _("No E-field loaded."))
-        sz_ef.Add(self.gauge_efield, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 2)
         sz_ef.Add(self.lbl_efield, 0, wx.LEFT | wx.BOTTOM, 2)
 
         row_cmap = wx.BoxSizer(wx.HORIZONTAL)
@@ -784,10 +703,23 @@ class InnerTaskPanel(wx.Panel):
         self.btn_remove.Bind(wx.EVT_BUTTON, self.OnRemove)
         sz_ef.Add(self.btn_remove, 0, wx.ALL, 2)
 
+        self.gauge_job = wx.Gauge(self, range=100)
+        self.lbl_job = wx.StaticText(
+            self, label=_("Select a coil target and choose E-field from its context menu.")
+        )
+        self.lbl_job.Wrap(340)
+        self.btn_cancel_job = wx.Button(self, label=_("Discard running result"))
+        self.btn_cancel_job.Enable(False)
+        self.btn_cancel_job.Bind(wx.EVT_BUTTON, self.OnCancelJob)
+        self._show_pose_source()
+
         # outer sizer
         main = wx.BoxSizer(wx.VERTICAL)
-        main.Add(sz_hm, 0, wx.EXPAND | wx.ALL, 5)
+        main.Add(model_actions, 0, wx.EXPAND | wx.ALL, 5)
         main.Add(sz_sim, 0, wx.EXPAND | wx.ALL, 5)
+        main.Add(self.gauge_job, 0, wx.EXPAND | wx.ALL, 5)
+        main.Add(self.lbl_job, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 5)
+        main.Add(self.btn_cancel_job, 0, wx.ALL, 5)
         main.Add(sz_ef, 0, wx.EXPAND | wx.ALL, 5)
         self.SetSizer(main)
         self.Layout()
@@ -795,7 +727,7 @@ class InnerTaskPanel(wx.Panel):
     def _restore_paths(self):
         m2m = self.session.GetConfig(_KEY_M2M_DIR, "")
         self.txt_m2m.SetValue(m2m)
-        self.txt_hm_out.SetValue(self.session.GetConfig(_KEY_SUBJECTS_DIR, ""))
+        self.charm_dialog.txt_hm_out.SetValue(self.session.GetConfig(_KEY_SUBJECTS_DIR, ""))
         saved_output = self.session.GetConfig(_KEY_OUTPUT_DIR, "")
         if saved_output:
             self._set_sim_output_dir(saved_output, auto=False)
@@ -804,13 +736,15 @@ class InnerTaskPanel(wx.Panel):
         saved_coil = self.session.GetConfig(_KEY_COIL_FILE, "")
         if saved_coil:
             self._select_coil_path(saved_coil)
-        self.txt_t1.SetValue(self.session.GetConfig(_KEY_T1_FILE, ""))
-        self.txt_t2.SetValue(self.session.GetConfig(_KEY_T2_FILE, ""))
+        self.charm_dialog.txt_t1.SetValue(self.session.GetConfig(_KEY_T1_FILE, ""))
+        self.charm_dialog.txt_t2.SetValue(self.session.GetConfig(_KEY_T2_FILE, ""))
         if self.session.GetConfig(_KEY_M2M_DIR, ""):
-            self.btn_run_sim.Enable(True)
+            self.pose_dialog.btn_run_sim.Enable(True)
 
     def _save_path(self, key, value):
         self.session.SetConfig(key, value)
+        Project().simnibs.setdefault("configuration", {})[key] = value
+        self.session.ChangeProject()
 
     def _set_sim_output_dir(self, path: str, auto: bool) -> None:
         """Show `path` as the simulation output folder."""
@@ -907,7 +841,7 @@ class InnerTaskPanel(wx.Panel):
             _("Select T1-weighted image"),
         )
         if path:
-            self.txt_t1.SetValue(path)
+            self.charm_dialog.txt_t1.SetValue(path)
 
     def OnBrowseT2(self, _evt):
         path = self._browse_file(
@@ -916,12 +850,12 @@ class InnerTaskPanel(wx.Panel):
             _("Select T2-weighted image"),
         )
         if path:
-            self.txt_t2.SetValue(path)
+            self.charm_dialog.txt_t2.SetValue(path)
 
     def OnBrowseHMOutput(self, _evt):
         path = self._browse_dir(_KEY_SUBJECTS_DIR, _("Choose subjects root folder"))
         if path:
-            self.txt_hm_out.SetValue(path)
+            self.charm_dialog.txt_hm_out.SetValue(path)
 
     def OnBrowseM2M(self, _evt):
         path = self._browse_dir(_KEY_M2M_DIR, _("Choose m2m_subjectID folder"))
@@ -930,7 +864,7 @@ class InnerTaskPanel(wx.Panel):
             self._m2m_path = path
             self._save_path(_KEY_M2M_DIR, path)
             self._autofill_sim_output_dir(path)
-            self.btn_run_sim.Enable(True)
+            self.pose_dialog.btn_run_sim.Enable(True)
 
     def OnBrowseSimOutput(self, _evt):
         path = self._browse_dir(_KEY_OUTPUT_DIR, _("Choose simulation output folder"))
@@ -990,18 +924,18 @@ class InnerTaskPanel(wx.Panel):
             self._select_coil_path(path)
 
     def OnForceQform(self, _evt):
-        if self.chk_force_qform.GetValue():
-            self.chk_force_sform.SetValue(False)
+        if self.charm_dialog.chk_force_qform.GetValue():
+            self.charm_dialog.chk_force_sform.SetValue(False)
 
     def OnForceSform(self, _evt):
-        if self.chk_force_sform.GetValue():
-            self.chk_force_qform.SetValue(False)
+        if self.charm_dialog.chk_force_sform.GetValue():
+            self.charm_dialog.chk_force_qform.SetValue(False)
 
     def OnRunCharm(self, _evt):
-        subject = self.txt_subject.GetValue().strip()
-        t1 = self.txt_t1.GetValue().strip()
-        t2 = self.txt_t2.GetValue().strip() or None
-        outdir = self.txt_hm_out.GetValue().strip()
+        subject = self.charm_dialog.txt_subject.GetValue().strip()
+        t1 = self.charm_dialog.txt_t1.GetValue().strip()
+        t2 = self.charm_dialog.txt_t2.GetValue().strip() or None
+        outdir = self.charm_dialog.txt_hm_out.GetValue().strip()
 
         if not subject or not t1 or not outdir:
             wx.MessageBox(
@@ -1012,9 +946,9 @@ class InnerTaskPanel(wx.Panel):
             return
 
         subject_dir = os.path.join(outdir, f"m2m_{subject}")
-        forcerun = self.chk_forcerun.GetValue()
-        force_qform = self.chk_force_qform.GetValue()
-        force_sform = self.chk_force_sform.GetValue()
+        forcerun = self.charm_dialog.chk_forcerun.GetValue()
+        force_qform = self.charm_dialog.chk_force_qform.GetValue()
+        force_sform = self.charm_dialog.chk_force_sform.GetValue()
 
         msg = _(
             "charm will create the following folder on the SimNIBS server:\n\n"
@@ -1025,7 +959,9 @@ class InnerTaskPanel(wx.Panel):
             "\n\nProceed?"
         ).format(
             subject_dir,
-            _("\n\nThe existing folder will be overwritten (--forcerun is checked).")
+            _(
+                "\n\nA new sibling folder will be created if the subject folder is not empty. Existing files are preserved."
+            )
             if forcerun
             else "",
             _(
@@ -1051,10 +987,12 @@ class InnerTaskPanel(wx.Panel):
         ):
             return
 
-        self.btn_run_charm.Enable(False)
-        self.btn_cancel_charm.Enable(True)
-        self.gauge_charm.SetValue(0)
-        self.lbl_charm.SetLabel(_("Sent to SimNIBS server…"))
+        self.charm_dialog.btn_run_charm.Enable(False)
+        self.btn_cancel_job.Enable(True)
+        self.gauge_job.SetValue(0)
+        self.lbl_job.SetLabel(_("Sent to SimNIBS server…"))
+        if self.charm_dialog.IsModal():
+            self.charm_dialog.EndModal(wx.ID_OK)
 
     def OnCancelCharm(self, _evt):
         try:
@@ -1062,24 +1000,24 @@ class InnerTaskPanel(wx.Panel):
         except ConnectionError as exc:
             self._on_error(str(exc))
             return
-        self.btn_run_charm.Enable(True)
-        self.btn_cancel_charm.Enable(False)
-        self.lbl_charm.SetLabel(_("Cancel requested."))
+        self.charm_dialog.btn_run_charm.Enable(True)
+        self.btn_cancel_job.Enable(False)
+        self.lbl_job.SetLabel(_("Result discarded. The server will finish the current CHARM job."))
 
     def _on_charm_done(self, m2m_dir, request_id=None):
         if not self._accept_response(request_id, ("charm",)):
             return
         self.execution.finish()
-        self.btn_run_charm.Enable(True)
-        self.btn_cancel_charm.Enable(False)
-        self.gauge_charm.SetValue(100)
-        self.lbl_charm.SetLabel(_("Head model complete."))
+        self.charm_dialog.btn_run_charm.Enable(True)
+        self.btn_cancel_job.Enable(False)
+        self.gauge_job.SetValue(100)
+        self.lbl_job.SetLabel(_("Head model complete."))
         if m2m_dir:
             self._m2m_path = m2m_dir
             self.txt_m2m.SetValue(m2m_dir)
             self._save_path(_KEY_M2M_DIR, m2m_dir)
             self._autofill_sim_output_dir(m2m_dir)
-            self.btn_run_sim.Enable(True)
+            self.pose_dialog.btn_run_sim.Enable(True)
 
     def OnLoadTissueSurfaces(self, _evt):
         """
@@ -1103,10 +1041,18 @@ class InnerTaskPanel(wx.Panel):
         import nibabel as nib
 
         import invesalius.project as prj
+        from invesalius.data.slice_ import Slice
+        from invesalius.reader.nifti_utils import validate_mask_compatibility
 
         try:
-            nii = nib.load(labels_nii)
+            nii = nib.as_closest_canonical(nib.load(labels_nii))
             data = np.asarray(nii.dataobj)
+            matrix = Slice().matrix
+            if matrix is None:
+                raise ValueError(
+                    _("Open the model's processed T1.nii.gz before importing tissues.")
+                )
+            validate_mask_compatibility(data.shape, matrix.shape[::-1])
         except Exception as exc:
             wx.MessageBox(
                 _("Could not read NIfTI file:\n{}").format(exc),
@@ -1200,13 +1146,13 @@ class InnerTaskPanel(wx.Panel):
     def _refresh_pose_dropdown(self, _evt=None) -> None:
         """List the coil poses of the marker list, keeping whichever are ticked."""
         self._pose_markers = _coil_markers()
-        self.combo_poses.SetItems(list(self._pose_markers))
+        self.pose_dialog.combo_poses.SetItems(list(self._pose_markers))
 
     def _checked_poses(self) -> list:
         """The ticked markers, as (display name, marker)."""
         return [
             (name, self._pose_markers[name])
-            for name in self.combo_poses.GetChecked()
+            for name in self.pose_dialog.combo_poses.GetChecked()
             if name in self._pose_markers
         ]
 
@@ -1226,16 +1172,16 @@ class InnerTaskPanel(wx.Panel):
                 return
             self._refresh_mat_display(mat)
             self._set_target_name(marker.label or name)
-            self.lbl_sim.SetLabel(_("Coil pose from marker {}.").format(name))
+            self.lbl_job.SetLabel(_("Coil pose from marker {}.").format(name))
         elif poses:
-            self.txt_mat.SetValue(
+            self.pose_dialog.txt_mat.SetValue(
                 _("{} coil poses ticked, simulated one run each:\n{}").format(
                     len(poses), ", ".join(name for name, _marker in poses)
                 )
             )
             # Each run names its own folder after its marker.
             self._set_target_name("")
-            self.lbl_sim.SetLabel(_("{} coil poses to simulate.").format(len(poses)))
+            self.lbl_job.SetLabel(_("{} coil poses to simulate.").format(len(poses)))
         else:
             self._show_pose_source()
 
@@ -1244,7 +1190,7 @@ class InnerTaskPanel(wx.Panel):
         if self._matsimnibs is not None:
             self._refresh_mat_display(np.array(self._matsimnibs))
         else:
-            self.txt_mat.SetValue(
+            self.pose_dialog.txt_mat.SetValue(
                 _("No pose — tick a coil marker above, or take one from navigation or a file")
             )
 
@@ -1268,7 +1214,7 @@ class InnerTaskPanel(wx.Panel):
             )
             return
         self._matsimnibs = self._latest_matsimnibs
-        self.combo_poses.SetChecked([])
+        self.pose_dialog.combo_poses.SetChecked([])
         self._refresh_mat_display(np.array(self._matsimnibs))
 
     def _refresh_mat_display(self, mat=None):
@@ -1276,7 +1222,7 @@ class InnerTaskPanel(wx.Panel):
         lines = [
             f"[ {m[r, 0]:7.3f}  {m[r, 1]:7.3f}  {m[r, 2]:7.3f}  {m[r, 3]:8.2f} ]" for r in range(4)
         ]
-        self.txt_mat.SetValue("\n".join(lines))
+        self.pose_dialog.txt_mat.SetValue("\n".join(lines))
 
     def OnLoadCoilPose(self, _evt):
         path = self._browse_file(
@@ -1296,11 +1242,11 @@ class InnerTaskPanel(wx.Panel):
             )
             return
         self._matsimnibs = mat.tolist()
-        self.combo_poses.SetChecked([])
+        self.pose_dialog.combo_poses.SetChecked([])
         self._refresh_mat_display(mat)
         stem = os.path.splitext(os.path.basename(path))[0]
         self._set_target_name(re.sub(r"^(coil_)?pose_", "", stem, flags=re.IGNORECASE))
-        self.lbl_sim.SetLabel(_("Coil pose loaded from file."))
+        self.lbl_job.SetLabel(_("Coil pose loaded from file."))
 
     @staticmethod
     def _read_matsimnibs(path: str):
@@ -1345,7 +1291,7 @@ class InnerTaskPanel(wx.Panel):
         if not runs:
             return
 
-        overwrite = self.chk_overwrite.GetValue()
+        overwrite = self.pose_dialog.chk_overwrite.GetValue()
         try:
             self.execution.queue_simulations(
                 runs, m2m_dir=m2m_path, coil=coil, didt=didt, overwrite=overwrite
@@ -1354,10 +1300,14 @@ class InnerTaskPanel(wx.Panel):
             wx.MessageBox(str(exc), _("SimNIBS"), wx.ICON_WARNING)
             return
         self._start_next_run()
+        if self.pose_dialog.IsModal():
+            self.pose_dialog.EndModal(wx.ID_OK)
 
     def _plan_runs(self, base_out_dir: str) -> list:
         """One entry per coil pose to simulate, each with an output folder of its own."""
-        ticked = len(self.combo_poses.GetChecked())
+        from invesalius.data.markers.marker import MarkerType
+
+        ticked = len(self.pose_dialog.combo_poses.GetChecked())
         self._refresh_pose_dropdown()
         poses = self._checked_poses()
         if len(poses) < ticked:
@@ -1382,6 +1332,7 @@ class InnerTaskPanel(wx.Panel):
                     {
                         "name": marker.label or name,
                         "marker_id": marker.marker_id,
+                        "marker": marker if marker.marker_type == MarkerType.COIL_TARGET else None,
                         "matsimnibs": mat.tolist(),
                     }
                 )
@@ -1426,48 +1377,67 @@ class InnerTaskPanel(wx.Panel):
             self._on_error(str(exc))
             return
         total = self.execution.run_number + len(self.execution.queue)
-        self.btn_run_sim.Enable(False)
-        self.btn_cancel_sim.Enable(True)
-        self.gauge_sim.SetValue(0)
+        self.pose_dialog.btn_run_sim.Enable(False)
+        self.btn_cancel_job.Enable(True)
+        self.gauge_job.SetValue(0)
         if total > 1:
-            self.lbl_sim.SetLabel(
+            self.lbl_job.SetLabel(
                 _("Pose {}/{} ({}) sent to SimNIBS server…").format(
                     self.execution.run_number, total, run["name"] or _("no name")
                 )
             )
         else:
-            self.lbl_sim.SetLabel(_("Sent to SimNIBS server…"))
+            self.lbl_job.SetLabel(_("Sent to SimNIBS server…"))
 
     def OnCancelSimulation(self, _evt):
+        kind = self.execution.running
+        if kind not in ("sim", "convert"):
+            return
         try:
-            pending = self.execution.cancel("sim")
+            pending = self.execution.cancel(kind)
         except ConnectionError as exc:
             self._on_error(str(exc))
             return
-        self.btn_run_sim.Enable(True)
-        self.btn_cancel_sim.Enable(False)
-        self.lbl_sim.SetLabel(
-            _("Cancel requested, {} queued pose(s) dropped.").format(pending)
+        self.pose_dialog.btn_run_sim.Enable(True)
+        self.btn_cancel_job.Enable(False)
+        self._StopPulse()
+        self.lbl_job.SetLabel(
+            _(
+                "Result discarded; {} queued pose(s) dropped. The server will finish the current job."
+            ).format(pending)
             if pending
-            else _("Cancel requested.")
+            else _("Result discarded. The server will finish the current job.")
         )
 
     def _on_efield_loaded(self, result_msh, request_id=None):
         if not self._accept_response(request_id, ("sim", "convert")):
             return
+        target_run = self.execution.target_run
+        completed = None
+        if target_run is not None:
+            valid = result_msh and result_msh.lower().endswith((".vtk", ".vtp"))
+            completed = self.execution.complete_target(
+                result_msh if valid else None,
+                None if valid else _("No E-field surface was returned."),
+            )
         converting = self.execution.running == "convert"
         self.execution.finish()
         self._StopPulse()
         if not converting:
             label = os.path.basename(result_msh) if result_msh else _("Simulation complete.")
-            self.lbl_sim.SetLabel(label)
-            self.gauge_sim.SetValue(100)
-        self.btn_run_sim.Enable(True)
-        self.btn_cancel_sim.Enable(False)
+            self.lbl_job.SetLabel(label)
+            self.gauge_job.SetValue(100)
+        self.pose_dialog.btn_run_sim.Enable(True)
+        self.btn_cancel_job.Enable(False)
 
-        if result_msh and result_msh.lower().endswith((".vtk", ".vtp")):
-            self.gauge_efield.SetValue(100)
-            self._load_efield_result(result_msh)
+        if target_run is not None and completed is None:
+            self.lbl_job.SetLabel(_("Result discarded because the coil target changed."))
+        elif result_msh and result_msh.lower().endswith((".vtk", ".vtp")):
+            self.gauge_job.SetValue(100)
+            if self._load_efield_result(result_msh) and completed is not None:
+                marker, record = completed
+                self._active_simulation_id = record["id"]
+                self._active_target_uuid = marker.marker_uuid
         elif result_msh:
             log.warning(
                 "SimNIBS returned %s, which is not a surface the viewer can read", result_msh
@@ -1477,7 +1447,7 @@ class InnerTaskPanel(wx.Panel):
             self._start_next_run()
 
     def _OnPulse(self, _evt):
-        self.gauge_efield.Pulse()
+        self.gauge_job.Pulse()
 
     def _StartPulse(self):
         self._pulse_timer.Start(120)
@@ -1489,18 +1459,12 @@ class InnerTaskPanel(wx.Panel):
     def _on_progress(self, message, percent, request_id=None):
         if not self._accept_response(request_id, ("charm", "sim", "convert")):
             return
-        if self.execution.running == "charm":
-            self.gauge_charm.SetValue(int(percent or 0))
-            self.lbl_charm.SetLabel(message)
-        elif self.execution.running == "convert":
-            if not self._pulse_timer.IsRunning():
-                self.gauge_efield.SetValue(int(percent or 0))
-            self.lbl_efield.SetLabel(message)
-        else:
-            self.gauge_sim.SetValue(int(percent or 0))
-            self.lbl_sim.SetLabel(message)
+        if not self._pulse_timer.IsRunning():
+            self.gauge_job.SetValue(int(percent or 0))
+        self.lbl_job.SetLabel(message)
 
     def _on_error(self, message):
+        self.execution.complete_target(error=message)
         converting = self.execution.running == "convert"
         pending = len(self.execution.queue)
         self.execution.reset()
@@ -1508,17 +1472,14 @@ class InnerTaskPanel(wx.Panel):
         if pending:
             message = _("{}\n\n{} queued coil pose(s) were not simulated.").format(message, pending)
         if converting:
-            self.gauge_efield.SetValue(0)
+            self.gauge_job.SetValue(0)
             self.lbl_efield.SetLabel(_("Conversion failed."))
         else:
-            self.gauge_charm.SetValue(0)
-            self.gauge_sim.SetValue(0)
-            self.lbl_charm.SetLabel(_("Error."))
-            self.lbl_sim.SetLabel(f"Error: {message}")
-        self.btn_run_charm.Enable(True)
-        self.btn_cancel_charm.Enable(False)
-        self.btn_run_sim.Enable(True)
-        self.btn_cancel_sim.Enable(False)
+            self.gauge_job.SetValue(0)
+            self.lbl_job.SetLabel(f"Error: {message}")
+        self.charm_dialog.btn_run_charm.Enable(True)
+        self.btn_cancel_job.Enable(False)
+        self.pose_dialog.btn_run_sim.Enable(True)
         wx.MessageBox(message, _("SimNIBS error"), wx.ICON_ERROR | wx.OK)
 
     def OnSurfaceSelect(self) -> None:
@@ -1580,6 +1541,7 @@ class InnerTaskPanel(wx.Panel):
 
     def _on_efield_painted(self, painted, refused) -> None:
         if not painted:
+            self._active_simulation_id = self._active_target_uuid = None
             self._efield_loaded = False
             self._efield_targets = []
             self._retarget_on_new_surface = False
@@ -1658,12 +1620,12 @@ class InnerTaskPanel(wx.Panel):
         if not self._start_execution("convert", result_msh=filepath):
             return
         self._StartPulse()
-        self.gauge_efield.SetValue(0)
+        self.gauge_job.SetValue(0)
         self.lbl_efield.SetLabel(
             _("Converting {} on the SimNIBS server…").format(os.path.basename(filepath))
         )
 
-    def _load_efield_result(self, filepath: str) -> None:
+    def _load_efield_result(self, filepath: str) -> bool:
         self._refresh_surface_dropdown()
         try:
             Publisher.sendMessage(
@@ -1675,6 +1637,8 @@ class InnerTaskPanel(wx.Panel):
                 opacity=self.spin_opacity.GetValue(),
                 max_distance=self.spin_distance.GetValue(),
             )
+            self._active_simulation_id = self._active_target_uuid = None
+            return True
         except Exception as exc:  # noqa: BLE001 - report to the user
             log.exception("SimNIBS E-field surface could not be loaded")
             wx.MessageBox(
@@ -1682,11 +1646,13 @@ class InnerTaskPanel(wx.Panel):
                 _("SimNIBS"),
                 wx.ICON_ERROR,
             )
+            return False
 
     def OnRemove(self, _evt):
         try:
             Publisher.sendMessage(TOPIC_REMOVE_EFIELD)
         finally:
+            self._active_simulation_id = self._active_target_uuid = None
             self._efield_loaded = False
             self._efield_targets = []
             self._retarget_on_new_surface = False
