@@ -142,17 +142,14 @@ def ShareGeometry(polydata):
 
 
 def SampleEfieldOntoSurface(
-    source_polydata, norms, target_polydata, max_distance=EFIELD_SAMPLING_MAX_DISTANCE
+    tree, norms, target_polydata, max_distance=EFIELD_SAMPLING_MAX_DISTANCE
 ):
     """Carry the field values of the E-field mesh over to another surface."""
-    from scipy.spatial import cKDTree
-
-    source_points = numpy_support.vtk_to_numpy(source_polydata.GetPoints().GetData())
-    target_points = numpy_support.vtk_to_numpy(target_polydata.GetPoints().GetData())
-    if not len(source_points) or not len(target_points):
+    if not tree.n or not target_polydata.GetNumberOfPoints():
         return np.empty(0), [], np.empty(0, dtype=int), 0.0, float("inf")
 
-    distances, indices = cKDTree(source_points).query(target_points, k=1)
+    target_points = numpy_support.vtk_to_numpy(target_polydata.GetPoints().GetData())
+    distances, indices = tree.query(target_points, k=1)
     within = (distances <= max_distance) & np.isfinite(np.asarray(norms)[indices])
 
     source_ids = indices[within]
@@ -242,6 +239,7 @@ class SimnibsEfieldVisualizer:
         self.render = render
         self.painting = SurfacePainting()
         self.source = None
+        self._point_tree = None
         self.targets = []
         self.surface_actor = None
         self.dropping_surface = False
@@ -297,13 +295,14 @@ class SimnibsEfieldVisualizer:
             self.max_distance = float(max_distance)
 
         # Nothing chosen at load time means the best surface is picked here.
-        self._Paint(target_surfaces, (polydata, norms, vectors), choose=True)
+        tree = BuildPointTree(polydata)
+        self._Paint(target_surfaces, (polydata, norms, vectors), tree, choose=True)
 
     def SetSurfaces(self, target_surfaces, max_distance=None):
         if max_distance is not None:
             self.max_distance = float(max_distance)
         if self.source is not None:
-            self._Paint(target_surfaces, self.source)
+            self._Paint(target_surfaces, self.source, self._point_tree)
 
     def SetColormap(self, colormap):
         self.colormap = colormap
@@ -372,22 +371,23 @@ class SimnibsEfieldVisualizer:
             maximum=self.maximum,
         )
 
-    def _Paint(self, target_surfaces, source, choose=False):
+    def _Paint(self, target_surfaces, source, tree, choose=False):
         polydata, norms, _vectors = source
         previous_surface = self.surface_actor
-        painted, refused = self._Prepare(target_surfaces or [], polydata, norms)
+        painted, refused = self._Prepare(target_surfaces or [], norms, tree)
         if not painted:
             if target_surfaces and self.targets:
                 raise ValueError(self._Refusal(refused))
-            chosen = self._BestSurface(polydata) if choose and not target_surfaces else None
+            chosen = self._BestSurface(tree) if choose and not target_surfaces else None
             if chosen is None:
                 chosen = self._CreateSurface(polydata)
-            painted = self._Prepare([chosen], polydata, norms)[0]
+            painted = self._Prepare([chosen], norms, tree)[0]
             if not painted:
                 raise ValueError("the E-field surface could not be shown")
 
         self._Hide()
         self.source = source
+        self._point_tree = tree
         self._Show(painted)
         if previous_surface is not None and previous_surface is not self.surface_actor:
             self._DropSurface(previous_surface)
@@ -395,7 +395,7 @@ class SimnibsEfieldVisualizer:
         self._TellCrossSections([target["display"] for target in self.targets])
         self._PublishTargets(refused)
 
-    def _Prepare(self, surface_indexes, polydata, norms):
+    def _Prepare(self, surface_indexes, norms, tree):
         surface_dict = prj.Project().surface_dict
         painted, refused = [], []
         for surface_index in surface_indexes:
@@ -409,7 +409,7 @@ class SimnibsEfieldVisualizer:
                 continue
 
             values, point_ids, source_ids, coverage, closest = SampleEfieldOntoSurface(
-                polydata, norms, geometry, self.max_distance
+                tree, norms, geometry, self.max_distance
             )
             if not point_ids:
                 refused.append((name, closest))
@@ -431,9 +431,8 @@ class SimnibsEfieldVisualizer:
             )
         return painted, refused
 
-    def _BestSurface(self, polydata):
+    def _BestSurface(self, tree):
         """The surface to use when the user has not chosen one."""
-        tree = BuildPointTree(polydata)
         best, best_rank = None, None
         for surface_index, surface in prj.Project().surface_dict.items():
             geometry = self._Geometry(self._GetSurfaceActor(surface_index))
@@ -496,6 +495,7 @@ class SimnibsEfieldVisualizer:
         self._RemoveArrows()
         self._Hide()
         self.source = None
+        self._point_tree = None
         if had_source:
             Publisher.sendMessage("Clear static E-field")
             self._PublishTargets()
