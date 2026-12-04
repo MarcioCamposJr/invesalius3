@@ -27,6 +27,7 @@ class MarkerTransformator:
         self.is_target_mode = False
 
         self.robot_track_status = False
+        self._confirming_pose_edit = False
 
         self.__bind_events()
 
@@ -289,22 +290,18 @@ class MarkerTransformator:
         elif keycode == const.ROTATE_MARKER_CLOCKWISE_15 and not self.is_navigating:
             stay_on_scalp = False
             direction = [0, 0, 0, 0, 0, -15]
-            marker.z_rotation -= 15
 
         elif keycode == const.ROTATE_MARKER_COUNTERCLOCKWISE_15 and not self.is_navigating:
             stay_on_scalp = False
             direction = [0, 0, 0, 0, 0, 15]
-            marker.z_rotation += 15
 
         elif keycode == const.ROTATE_MARKER_CLOCKWISE:
             stay_on_scalp = False
             direction = [0, 0, 0, 0, 0, -5]
-            marker.z_rotation -= 5
 
         elif keycode == const.ROTATE_MARKER_COUNTERCLOCKWISE:
             stay_on_scalp = False
             direction = [0, 0, 0, 0, 0, 5]
-            marker.z_rotation += 5
 
         elif keycode in [
             const.MOVE_MARKER_CLOSER_KEYCODE,
@@ -312,7 +309,6 @@ class MarkerTransformator:
         ]:
             stay_on_scalp = False
             direction = [0, 0, -1, 0, 0, 0]
-            marker.z_offset += 1
 
         elif keycode in [
             const.MOVE_MARKER_AWAY_KEYCODE,
@@ -320,10 +316,18 @@ class MarkerTransformator:
         ]:
             stay_on_scalp = False
             direction = [0, 0, 1, 0, 0, 0]
-            marker.z_offset -= 1
 
-        if direction is None:
+        if direction is None or self._confirming_pose_edit:
             return
+        self._confirming_pose_edit = True
+        try:
+            if not marker.confirm_pose_edit():
+                return
+        finally:
+            self._confirming_pose_edit = False
+        if not stay_on_scalp:
+            marker.z_rotation += direction[5]
+            marker.z_offset -= direction[2]
 
         # Move the marker in the direction specified by the key.
         displacement = np.array(direction)
