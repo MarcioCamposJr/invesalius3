@@ -383,6 +383,7 @@ class InnerTaskPanel(wx.Panel):
 
     def _on_open_nifti(self, filepath, request_id=None):
         if request_id is not None and request_id == self.execution.completed_request_id:
+            self.execution.completed_request_id = None
             Publisher.sendMessage("Open other files", filepath=filepath)
 
     def _on_close_project(self):
@@ -416,9 +417,13 @@ class InnerTaskPanel(wx.Panel):
 
     def _on_remote_connection(self, connected):
         if not connected and self.execution.running is not None:
-            self._on_error(
-                _("The remote connection was lost. The server may still be processing the job.")
-            )
+            self._StopPulse()
+            label = {
+                "charm": self.lbl_charm,
+                "sim": self.lbl_sim,
+                "convert": self.lbl_efield,
+            }[self.execution.running]
+            label.SetLabel(_("Remote connection lost. Waiting for reconnection…"))
 
     def _start_execution(self, kind, **request):
         try:

@@ -37,7 +37,7 @@ class RemoteControl:
         callback(self._connected)
 
     def _on_connect(self):
-        print("Connected to {}".format(self._remote_host))
+        print("Connected to {}".format(self._remote_host.split("?", 1)[0]))
         self._connected = True
 
     def _on_disconnect(self):
