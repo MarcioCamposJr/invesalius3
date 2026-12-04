@@ -33,6 +33,7 @@ import invesalius.data.transformations as tr
 import invesalius.session as ses
 import invesalius.utils as utils
 from invesalius.data import imagedata_utils, simnibs_efield
+from invesalius.data.simnibs_controller import SimnibsController
 from invesalius.i18n import tr as _
 from invesalius.pubsub import pub as Publisher
 
@@ -331,12 +332,9 @@ class InnerTaskPanel(wx.Panel):
         self._m2m_path = None
         self._matsimnibs = None
         self._latest_matsimnibs = None
-        self._running = None
+        self.execution = SimnibsController()
         # Coil poses of the marker list, as {display name: marker}.
         self._pose_markers: dict = {}
-        # Runs still to be sent, one per ticked coil pose.
-        self._queue: list[dict] = []
-        self._run_number = 0
         # False once the user picks a simulation output folder by hand.
         self._sim_output_is_auto = True
         # Name of the active coil target, used to name the simulation folder.
@@ -974,8 +972,8 @@ class InnerTaskPanel(wx.Panel):
             return
 
         mri_files = [t1] + ([t2] if t2 else [])
-        Publisher.sendMessage(
-            "SimNIBS: Run charm",
+        self.execution.start(
+            "charm",
             subject_dir=subject_dir,
             mri_files=mri_files,
             forcerun=forcerun,
@@ -983,21 +981,19 @@ class InnerTaskPanel(wx.Panel):
             force_sform=force_sform,
         )
 
-        self._running = "charm"
         self.btn_run_charm.Enable(False)
         self.btn_cancel_charm.Enable(True)
         self.gauge_charm.SetValue(0)
         self.lbl_charm.SetLabel(_("Sent to SimNIBS server…"))
 
     def OnCancelCharm(self, _evt):
-        Publisher.sendMessage("SimNIBS: Cancel charm")
-        self._running = None
+        self.execution.cancel("charm")
         self.btn_run_charm.Enable(True)
         self.btn_cancel_charm.Enable(False)
         self.lbl_charm.SetLabel(_("Cancel requested."))
 
     def _on_charm_done(self, m2m_dir):
-        self._running = None
+        self.execution.finish()
         self.btn_run_charm.Enable(True)
         self.btn_cancel_charm.Enable(False)
         self.gauge_charm.SetValue(100)
@@ -1274,19 +1270,9 @@ class InnerTaskPanel(wx.Panel):
             return
 
         overwrite = self.chk_overwrite.GetValue()
-        self._queue = [
-            {
-                "name": run["name"],
-                "m2m_dir": m2m_path,
-                "output_dir": run["output_dir"],
-                "coil": coil,
-                "didt": didt,
-                "overwrite": overwrite,
-                "matsimnibs": run["matsimnibs"],
-            }
-            for run in runs
-        ]
-        self._run_number = 0
+        self.execution.queue_simulations(
+            runs, m2m_dir=m2m_path, coil=coil, didt=didt, overwrite=overwrite
+        )
         self._start_next_run()
 
     def _plan_runs(self, base_out_dir: str) -> list:
@@ -1354,38 +1340,22 @@ class InnerTaskPanel(wx.Panel):
 
     def _start_next_run(self) -> None:
         """Send the first queued pose to the server."""
-        run = self._queue.pop(0)
-        self._run_number += 1
-        total = self._run_number + len(self._queue)
-
-        Publisher.sendMessage(
-            "SimNIBS: Run simulation",
-            m2m_dir=run["m2m_dir"],
-            output_dir=run["output_dir"],
-            coil=run["coil"],
-            didt=run["didt"],
-            overwrite=run["overwrite"],
-            matsimnibs=run["matsimnibs"],
-        )
-
-        self._running = "sim"
+        run = self.execution.start_next()
+        total = self.execution.run_number + len(self.execution.queue)
         self.btn_run_sim.Enable(False)
         self.btn_cancel_sim.Enable(True)
         self.gauge_sim.SetValue(0)
         if total > 1:
             self.lbl_sim.SetLabel(
                 _("Pose {}/{} ({}) sent to SimNIBS server…").format(
-                    self._run_number, total, run["name"] or _("no name")
+                    self.execution.run_number, total, run["name"] or _("no name")
                 )
             )
         else:
             self.lbl_sim.SetLabel(_("Sent to SimNIBS server…"))
 
     def OnCancelSimulation(self, _evt):
-        Publisher.sendMessage("SimNIBS: Cancel simulation")
-        pending = len(self._queue)
-        self._queue = []
-        self._running = None
+        pending = self.execution.cancel("sim")
         self.btn_run_sim.Enable(True)
         self.btn_cancel_sim.Enable(False)
         self.lbl_sim.SetLabel(
@@ -1395,8 +1365,8 @@ class InnerTaskPanel(wx.Panel):
         )
 
     def _on_efield_loaded(self, result_msh):
-        converting = self._running == "convert"
-        self._running = None
+        converting = self.execution.running == "convert"
+        self.execution.finish()
         self._StopPulse()
         if not converting:
             label = os.path.basename(result_msh) if result_msh else _("Simulation complete.")
@@ -1413,7 +1383,7 @@ class InnerTaskPanel(wx.Panel):
                 "SimNIBS returned %s, which is not a surface the viewer can read", result_msh
             )
 
-        if not converting and self._queue:
+        if not converting and self.execution.queue:
             self._start_next_run()
 
     def _OnPulse(self, _evt):
@@ -1427,10 +1397,10 @@ class InnerTaskPanel(wx.Panel):
             self._pulse_timer.Stop()
 
     def _on_progress(self, message, percent):
-        if self._running == "charm":
+        if self.execution.running == "charm":
             self.gauge_charm.SetValue(int(percent or 0))
             self.lbl_charm.SetLabel(message)
-        elif self._running == "convert":
+        elif self.execution.running == "convert":
             if not self._pulse_timer.IsRunning():
                 self.gauge_efield.SetValue(int(percent or 0))
             self.lbl_efield.SetLabel(message)
@@ -1439,11 +1409,10 @@ class InnerTaskPanel(wx.Panel):
             self.lbl_sim.SetLabel(message)
 
     def _on_error(self, message):
-        converting = self._running == "convert"
-        self._running = None
+        converting = self.execution.running == "convert"
+        pending = len(self.execution.queue)
+        self.execution.reset()
         self._StopPulse()
-        pending = len(self._queue)
-        self._queue = []
         if pending:
             message = _("{}\n\n{} queued coil pose(s) were not simulated.").format(message, pending)
         if converting:
@@ -1607,8 +1576,7 @@ class InnerTaskPanel(wx.Panel):
             )
             return
 
-        self._running = "convert"
-        Publisher.sendMessage("SimNIBS: Convert msh", result_msh=filepath)
+        self.execution.start("convert", result_msh=filepath)
         self._StartPulse()
         self.gauge_efield.SetValue(0)
         self.lbl_efield.SetLabel(
