@@ -73,6 +73,8 @@ _AXES_INV_TO_SIMNIBS = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1
 
 def _matsimnibs_from_coord(coord):
     """Turn an InVesalius coil pose [x, y, z, alpha, beta, gamma] into a matsimnibs matrix."""
+    if len(coord) != 6 or not np.all(np.isfinite(coord)):
+        raise ValueError(_("Coil coordinates must contain six finite numbers."))
     position, orientation = imagedata_utils.convert_invesalius_to_world(
         position=coord[:3],
         orientation=coord[3:],
@@ -82,6 +84,21 @@ def _matsimnibs_from_coord(coord):
 
     mat = tr.compose_matrix(angles=np.radians(orientation), translate=position)
     mat[:3, :3] = mat[:3, :3] @ _AXES_INV_TO_SIMNIBS
+    return _validate_matsimnibs(mat)
+
+
+def _validate_matsimnibs(mat):
+    mat = np.asarray(mat, dtype=float)
+    if mat.shape != (4, 4) or not np.all(np.isfinite(mat)):
+        raise ValueError(_("Coil pose must be a finite 4x4 matrix."))
+    if not np.allclose(mat[3], [0, 0, 0, 1], atol=1e-6, rtol=0):
+        raise ValueError(_("Coil pose must end with the row [0, 0, 0, 1]."))
+    rotation = mat[:3, :3]
+    # Allow rotation matrices exported with three decimal places.
+    if not np.allclose(rotation.T @ rotation, np.eye(3), atol=5e-3, rtol=0) or not np.isclose(
+        np.linalg.det(rotation), 1.0, atol=5e-3, rtol=0
+    ):
+        raise ValueError(_("Coil pose axes must form a rotation without scaling or reflection."))
     return mat
 
 
@@ -313,6 +330,7 @@ class InnerTaskPanel(wx.Panel):
         self.session = ses.Session()
         self._m2m_path = None
         self._matsimnibs = None
+        self._latest_matsimnibs = None
         self._running = None
         # Coil poses of the marker list, as {display name: marker}.
         self._pose_markers: dict = {}
@@ -1092,11 +1110,14 @@ class InnerTaskPanel(wx.Panel):
         if coord is None or len(coord) < 6:
             return
 
-        mat = _matsimnibs_from_coord(coord)
+        try:
+            mat = _matsimnibs_from_coord(coord)
+        except (TypeError, ValueError):
+            return
         if mat is None:
             return
 
-        self._matsimnibs = mat.tolist()
+        self._latest_matsimnibs = mat.tolist()
 
     def _refresh_pose_dropdown(self, _evt=None) -> None:
         """List the coil poses of the marker list, keeping whichever are ticked."""
@@ -1117,7 +1138,11 @@ class InnerTaskPanel(wx.Panel):
 
         if len(poses) == 1:
             name, marker = poses[0]
-            mat = _matsimnibs_from_coord(marker.coordinate)
+            try:
+                mat = _matsimnibs_from_coord(marker.coordinate)
+            except (TypeError, ValueError) as exc:
+                wx.MessageBox(str(exc), _("Invalid coil pose"), wx.ICON_WARNING)
+                return
             if mat is None:
                 self._warn_no_affine()
                 return
@@ -1157,13 +1182,14 @@ class InnerTaskPanel(wx.Panel):
         )
 
     def OnLockPose(self, _evt):
-        if self._matsimnibs is None:
+        if self._latest_matsimnibs is None:
             wx.MessageBox(
                 _("No coil pose received yet.\nThe navigation module must send a coil pose first."),
                 _("No pose"),
                 wx.ICON_WARNING,
             )
             return
+        self._matsimnibs = self._latest_matsimnibs
         self.combo_poses.SetChecked([])
         self._refresh_mat_display(np.array(self._matsimnibs))
 
@@ -1208,7 +1234,7 @@ class InnerTaskPanel(wx.Panel):
         arr = np.asarray(arr, dtype=float)
         if arr.size != 16:
             raise ValueError(_("expected 16 numbers forming a 4x4 matrix, got {}").format(arr.size))
-        return arr.reshape(4, 4)
+        return _validate_matsimnibs(arr.reshape(4, 4))
 
     def OnRunSimulation(self, _evt):
         m2m_path = self.txt_m2m.GetValue().strip()
@@ -1217,8 +1243,10 @@ class InnerTaskPanel(wx.Panel):
 
         try:
             didt = float(self.txt_didt.GetValue())
+            if not np.isfinite(didt):
+                raise ValueError
         except ValueError:
-            wx.MessageBox(_("dI/dt must be a number."), _("Input error"), wx.ICON_WARNING)
+            wx.MessageBox(_("dI/dt must be a finite number."), _("Input error"), wx.ICON_WARNING)
             return
 
         if not m2m_path or not out_dir or not coil:
@@ -1229,7 +1257,13 @@ class InnerTaskPanel(wx.Panel):
             )
             return
 
-        runs = self._plan_runs(out_dir)
+        try:
+            runs = self._plan_runs(out_dir)
+            for run in runs:
+                run["matsimnibs"] = _validate_matsimnibs(run["matsimnibs"]).tolist()
+        except (TypeError, ValueError) as exc:
+            wx.MessageBox(str(exc), _("Invalid coil pose"), wx.ICON_WARNING)
+            return
         if not runs:
             return
 
