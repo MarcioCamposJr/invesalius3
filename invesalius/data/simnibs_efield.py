@@ -369,6 +369,7 @@ class SimnibsEfieldVisualizer:
             point_ids=target["point_ids"],
             vectors=None if vectors is None else np.asarray(vectors)[target["source_ids"]],
             threshold=self.threshold,
+            maximum=self.maximum,
         )
 
     def _Paint(self, target_surfaces, source, choose=False):
@@ -479,7 +480,7 @@ class SimnibsEfieldVisualizer:
             target["opacity"] = prop.GetOpacity()
 
         self.targets = painted
-        self.maximum = float(np.max(painted[0]["values"]))
+        self.maximum = max(float(np.max(target["values"])) for target in painted)
         self._Stagger()
         self._Draw()
 

@@ -402,7 +402,7 @@ class EFieldNavigation:
         self.visualizer.InitializeColorArray()
         self.visualizer.RecolorEfieldActor()
 
-    def SetStaticEfield(self, polydata, values, point_ids, vectors, threshold):
+    def SetStaticEfield(self, polydata, values, point_ids, vectors, threshold, maximum=None):
         from invesalius.data.e_field import EFieldBrain
 
         if not self.static_efield or self.efield_mesh is not polydata:
@@ -414,7 +414,7 @@ class EFieldNavigation:
             self.radius_list.InsertNextId(point_id)
         self.e_field_norms = self.e_field_norms_to_save = values
         self.efield_min = float(np.min(values))
-        self.efield_max = float(np.max(values))
+        self.efield_max = float(np.max(values)) if maximum is None else float(maximum)
         self.efield_threshold = threshold
         top = int(np.argmax(values))
         self.Idmax = point_ids[top]
