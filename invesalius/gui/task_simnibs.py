@@ -591,7 +591,12 @@ class InnerTaskPanel(wx.Panel):
             )
         )
         self.btn_load_efield.Bind(wx.EVT_BUTTON, self.OnLoadEfieldResult)
-        sz_ef.Add(self.btn_load_efield, 0, wx.ALL, 2)
+        self.btn_remove = wx.Button(self, -1, _("Remove E-field"))
+        self.btn_remove.Bind(wx.EVT_BUTTON, self.OnRemove)
+        row_result = wx.BoxSizer(wx.HORIZONTAL)
+        row_result.Add(self.btn_load_efield, 1, wx.RIGHT, 4)
+        row_result.Add(self.btn_remove, 1)
+        sz_ef.Add(row_result, 0, wx.EXPAND | wx.ALL, 2)
 
         self.lbl_efield = wx.StaticText(self, -1, _("No E-field loaded."))
         sz_ef.Add(self.lbl_efield, 0, wx.LEFT | wx.BOTTOM, 2)
@@ -604,7 +609,7 @@ class InnerTaskPanel(wx.Panel):
         self.combo_cmap = wx.ComboBox(
             self,
             -1,
-            size=wx.Size(150, -1),
+            size=wx.Size(120, -1),
             choices=cmap_choices,
             style=wx.CB_DROPDOWN | wx.CB_READONLY,
         )
@@ -616,12 +621,9 @@ class InnerTaskPanel(wx.Panel):
             )
         )
         self.combo_cmap.Bind(wx.EVT_COMBOBOX, self.OnColormap)
-        row_cmap.Add(self.combo_cmap, 1)
-        sz_ef.Add(row_cmap, 0, wx.EXPAND | wx.ALL, 2)
-
-        row_op = wx.BoxSizer(wx.HORIZONTAL)
-        row_op.Add(
-            wx.StaticText(self, -1, _("E-field opacity:")),
+        row_cmap.Add(self.combo_cmap, 1, wx.RIGHT, 8)
+        row_cmap.Add(
+            wx.StaticText(self, -1, _("Opacity:")),
             0,
             wx.ALIGN_CENTER_VERTICAL | wx.RIGHT,
             4,
@@ -631,8 +633,8 @@ class InnerTaskPanel(wx.Panel):
         self.spin_opacity.SetValue(1.0)
         self.spin_opacity.Bind(wx.EVT_TEXT, self.OnOpacity)
         self.spin_opacity.Bind(wx.EVT_SPINCTRL, self.OnOpacity)
-        row_op.Add(self.spin_opacity, 0)
-        sz_ef.Add(row_op, 0, wx.ALL, 2)
+        row_cmap.Add(self.spin_opacity, 0)
+        sz_ef.Add(row_cmap, 0, wx.EXPAND | wx.ALL, 2)
 
         row_th = wx.BoxSizer(wx.HORIZONTAL)
         row_th.Add(
@@ -649,16 +651,13 @@ class InnerTaskPanel(wx.Panel):
         )
         self.spin_threshold.Bind(wx.EVT_TEXT, self.OnThreshold)
         self.spin_threshold.Bind(wx.EVT_SPINCTRL, self.OnThreshold)
-        row_th.Add(self.spin_threshold, 0)
-        sz_ef.Add(row_th, 0, wx.ALL, 2)
+        row_th.Add(self.spin_threshold, 0, wx.RIGHT, 8)
 
-        self.chk_highlight = wx.CheckBox(self, -1, _("Highlight area above threshold"))
+        self.chk_highlight = wx.CheckBox(self, -1, _("Highlight"))
+        self.chk_highlight.SetToolTip(_("Highlight area above threshold"))
         self.chk_highlight.Bind(wx.EVT_CHECKBOX, self.OnHighlightAboveThreshold)
-        sz_ef.Add(self.chk_highlight, 0, wx.ALL, 2)
-
-        self.btn_remove = wx.Button(self, -1, _("Remove E-field"), size=wx.Size(140, -1))
-        self.btn_remove.Bind(wx.EVT_BUTTON, self.OnRemove)
-        sz_ef.Add(self.btn_remove, 0, wx.ALL, 2)
+        row_th.Add(self.chk_highlight, 0, wx.ALIGN_CENTER_VERTICAL)
+        sz_ef.Add(row_th, 0, wx.EXPAND | wx.ALL, 2)
 
         # outer sizer
         main = wx.BoxSizer(wx.VERTICAL)
