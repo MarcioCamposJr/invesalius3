@@ -8651,115 +8651,106 @@ class SimnibsHeadModelDialog(wx.Dialog):
         self.SetMinSize((480, -1))
 
 
-class SimnibsCoilPoseDialog(wx.Dialog):
-    def __init__(self, parent):
-        super().__init__(
-            parent,
-            title=_("Simulate other coil poses"),
-            style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
-        )
-        sz_sim = wx.BoxSizer(wx.VERTICAL)
-        row_poses = wx.BoxSizer(wx.HORIZONTAL)
-        row_poses.Add(
-            wx.StaticText(self, -1, _("Coil poses:")), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4
-        )
-        self.combo_poses = CheckCombo(
-            self,
-            on_change=parent.OnPoseSelect,
-            on_refresh=parent._refresh_pose_dropdown,
-            empty_label=_("(none — pose below)"),
-        )
-        self.combo_poses.SetToolTip(
-            _(
-                "The coil targets and coil poses of the marker list, which is filled\n"
-                "by loading a marker file — navigation does not have to run.\n"
-                "Tick one to simulate it; tick several to run one simulation per pose,\n"
-                "each written to its own folder named after the marker.\n"
-                "With none ticked the pose below is used, from navigation or a file."
-            )
-        )
-        row_poses.Add(self.combo_poses, 1)
-        sz_sim.Add(row_poses, 0, wx.EXPAND | wx.ALL, 2)
-
-        # matsimnibs display
-        sz_sim.Add(wx.StaticText(self, -1, _("Coil pose (matsimnibs):")), 0, wx.LEFT | wx.TOP, 2)
-        self.txt_mat = wx.TextCtrl(
-            self,
-            -1,
-            "",
-            style=wx.TE_MULTILINE | wx.TE_READONLY | wx.HSCROLL,
-            size=wx.Size(-1, 72),
-        )
-        sz_sim.Add(self.txt_mat, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 2)
-
-        row_pose = wx.BoxSizer(wx.HORIZONTAL)
-        self.btn_lock = wx.Button(self, -1, _("Lock current coil pose"), size=wx.Size(160, -1))
-        self.btn_lock.Bind(wx.EVT_BUTTON, parent.OnLockPose)
-        row_pose.Add(self.btn_lock, 0, wx.RIGHT, 2)
-
-        self.btn_load_pose = wx.Button(self, -1, _("Load coil pose"), size=wx.Size(130, -1))
-        self.btn_load_pose.SetToolTip(
-            _(
-                "Load a 4x4 coil pose (matsimnibs) matrix from a text file,\n"
-                "as an alternative to receiving one from neuronavigation.\n"
-            )
-        )
-        self.btn_load_pose.Bind(wx.EVT_BUTTON, parent.OnLoadCoilPose)
-        row_pose.Add(self.btn_load_pose, 0)
-        sz_sim.Add(row_pose, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 2)
-
-        self.chk_overwrite = wx.CheckBox(self, -1, _("Use selected output folder when empty"))
-        self.chk_overwrite.SetValue(True)
-        self.chk_overwrite.SetToolTip(
-            _(
-                "Existing files are preserved. A new sibling folder is used when the selected folder is not empty. Uncheck to always create a new folder."
-            )
-        )
-        sz_sim.Add(self.chk_overwrite, 0, wx.ALL, 2)
-
-        row_sim = wx.BoxSizer(wx.HORIZONTAL)
-        self.btn_run_sim = wx.Button(self, -1, _("Run simulation"), size=wx.Size(110, -1))
-        self.btn_run_sim.Enable(False)
-        self.btn_run_sim.Bind(wx.EVT_BUTTON, parent.OnRunSimulation)
-        row_sim.Add(self.btn_run_sim, 1, wx.RIGHT, 2)
-        sz_sim.Add(row_sim, 0, wx.EXPAND | wx.ALL, 2)
-
-        main = wx.BoxSizer(wx.VERTICAL)
-        main.Add(sz_sim, 1, wx.EXPAND | wx.ALL, 10)
-        main.Add(self.CreateButtonSizer(wx.CANCEL), 0, wx.ALIGN_RIGHT | wx.ALL, 10)
-        self.SetSizerAndFit(main)
-        self.SetMinSize((480, -1))
-
-
-class SimnibsTargetSimulationDialog(wx.Dialog):
-    def __init__(self, parent, marker, model, coil, didt):
-        super().__init__(parent, title=_("New E-field simulation"))
-        main = wx.BoxSizer(wx.VERTICAL)
-        summary = wx.StaticText(
-            self, label=_("Target: {}\nHead model: {}\nCoil: {}").format(marker.label, model, coil)
-        )
-        summary.Wrap(420)
-        main.Add(summary, 0, wx.EXPAND | wx.ALL, 12)
-        main.Add(wx.StaticText(self, label=_("Intensity dI/dt (A/s):")), 0, wx.LEFT | wx.RIGHT, 12)
-        self.txt_didt = wx.TextCtrl(self, value=str(didt))
-        main.Add(self.txt_didt, 0, wx.EXPAND | wx.ALL, 12)
-        main.Add(self.CreateButtonSizer(wx.OK | wx.CANCEL), 0, wx.ALIGN_RIGHT | wx.ALL, 12)
-        self.FindWindowById(wx.ID_OK).SetLabel(_("Calculate E-field"))
-        self.Bind(wx.EVT_BUTTON, self.OnCalculate, id=wx.ID_OK)
-        self.SetSizerAndFit(main)
+class SimnibsProgressDialog(wx.Dialog):
+    def __init__(self, parent, title, on_cancel):
+        super().__init__(parent, title=title)
+        self.on_cancel = on_cancel
+        self.running = True
+        self.main = wx.BoxSizer(wx.VERTICAL)
+        self.progress = wx.BoxSizer(wx.VERTICAL)
+        self.status = wx.StaticText(self, label=_("Sent to SimNIBS server..."))
+        self.status.Wrap(400)
+        self.gauge = wx.Gauge(self, range=100)
+        self.progress.Add(self.status, 0, wx.EXPAND | wx.ALL, 12)
+        self.progress.Add(self.gauge, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
+        self.main.Add(self.progress, 0, wx.EXPAND)
+        self.buttons = self.CreateButtonSizer(wx.CANCEL)
+        self.cancel = self.FindWindowById(wx.ID_CANCEL)
+        self.cancel.SetLabel(_("Discard result"))
+        self.main.Add(self.buttons, 0, wx.ALIGN_RIGHT | wx.ALL, 12)
+        self.Bind(wx.EVT_BUTTON, self.OnCancel, id=wx.ID_CANCEL)
+        self.Bind(wx.EVT_CLOSE, self.OnCancel)
+        self.timer = wx.Timer(self)
+        self.Bind(wx.EVT_TIMER, lambda evt: self.gauge.Pulse(), self.timer)
+        self.timer.Start(120)
         self.SetMinSize((440, -1))
+        self.SetSizerAndFit(self.main)
+
+    def UpdateProgress(self, message, percent):
+        self.status.SetLabel(message)
+        self.status.Wrap(400)
+        if percent is None:
+            self.timer.Start(120)
+        else:
+            self.timer.Stop()
+            self.gauge.SetValue(max(0, min(100, int(percent))))
+        self.main.Fit(self)
+
+    def Finish(self):
+        self.timer.Stop()
+        self.running = False
+        if self.IsModal():
+            self.EndModal(wx.ID_OK)
+
+    def OnCancel(self, evt):
+        self.timer.Stop()
+        if self.running:
+            self.on_cancel()
+        if self.IsModal():
+            self.EndModal(wx.ID_CANCEL)
+
+
+class SimnibsTargetSimulationDialog(SimnibsProgressDialog):
+    def __init__(self, parent, on_calculate, on_cancel):
+        super().__init__(parent, _("New E-field simulation"), on_cancel)
+        self.on_calculate = on_calculate
+        self.running = False
+        self.timer.Stop()
+        self.progress.ShowItems(False)
+        self.input = wx.BoxSizer(wx.VERTICAL)
+        self.input.Add(
+            wx.StaticText(self, label=_("Intensity dI/dt (A/s):")), 0, wx.LEFT | wx.RIGHT, 12
+        )
+        self.txt_didt = wx.TextCtrl(self, value="1000000", style=wx.TE_PROCESS_ENTER)
+        self.input.Add(self.txt_didt, 0, wx.EXPAND | wx.ALL, 12)
+        self.main.Insert(0, self.input, 0, wx.EXPAND)
+        self.calculate = wx.Button(self, wx.ID_OK, _("Calculate E-field"))
+        self.calculate.SetDefault()
+        self.buttons.Insert(0, self.calculate, 0, wx.RIGHT, 8)
+        self.cancel.SetLabel(_("Cancel"))
+        self.Bind(wx.EVT_BUTTON, self.OnCalculate, id=wx.ID_OK)
+        self.txt_didt.Bind(wx.EVT_TEXT_ENTER, self.OnCalculate)
+        self.main.Fit(self)
+        self.txt_didt.SetFocus()
+        self.txt_didt.SelectAll()
 
     def OnCalculate(self, evt):
+        if self.running:
+            return
         try:
-            self.didt = float(self.txt_didt.GetValue())
-            if not np.isfinite(self.didt):
-                raise ValueError
+            didt = float(self.txt_didt.GetValue())
+            if not np.isfinite(didt):
+                raise ValueError(_("dI/dt must be a finite number."))
         except ValueError:
             wx.MessageBox(
                 _("dI/dt must be a finite number."), _("Input error"), wx.ICON_WARNING, self
             )
             return
-        self.EndModal(wx.ID_OK)
+        self.running = True
+        try:
+            self.on_calculate(didt)
+        except (RuntimeError, ConnectionError, TypeError, ValueError) as exc:
+            self.running = False
+            wx.MessageBox(str(exc), _("SimNIBS"), wx.ICON_WARNING, self)
+            return
+        if not self.IsModal():
+            return
+        self.input.ShowItems(False)
+        self.calculate.Hide()
+        self.progress.ShowItems(True)
+        self.cancel.SetLabel(_("Discard result"))
+        self.timer.Start(120)
+        self.main.Fit(self)
 
 
 class SimnibsTargetEditDialog(wx.MessageDialog):

@@ -1,4 +1,4 @@
-"""SimNIBS job requests and the sequential simulation queue."""
+"""SimNIBS job requests and target simulation results."""
 
 from uuid import uuid4
 
@@ -17,8 +17,6 @@ _RUN_TOPICS = {
 class SimnibsController:
     def __init__(self):
         self.running = None
-        self.queue = []
-        self.run_number = 0
         self.request_id = None
         self.completed_request_id = None
         self.target_run = None
@@ -85,37 +83,6 @@ class SimnibsController:
                 _("No remote server is connected. Start InVesalius with --remote-host.")
             )
 
-    def queue_simulations(self, runs, **configuration):
-        self.ensure_available()
-        self.queue = [
-            {
-                **configuration,
-                "name": run["name"],
-                "output_dir": run["output_dir"],
-                "matsimnibs": run["matsimnibs"],
-                "marker": run.get("marker"),
-                "pose": None if run.get("marker") is None else list(run["marker"].coordinate),
-            }
-            for run in runs
-        ]
-        self.run_number = 0
-
-    def start_next(self):
-        self.ensure_available()
-        run = self.queue.pop(0)
-        request = run.copy()
-        request.pop("name")
-        marker = request.pop("marker")
-        pose = request.pop("pose")
-        if marker is not None and not np.array_equal(marker.coordinate, pose):
-            raise RuntimeError(_("A queued coil target changed. Start its simulation again."))
-        self.run_number += 1
-        if marker is not None:
-            self.start_target(marker, **request)
-        else:
-            self.start("sim", **request)
-        return run
-
     def finish(self):
         self.completed_request_id = self.request_id
         self.request_id = None
@@ -126,17 +93,13 @@ class SimnibsController:
 
     def cancel(self, kind):
         if self.running != kind:
-            return 0
+            return
         topic = "SimNIBS: Cancel charm" if kind == "charm" else "SimNIBS: Cancel simulation"
-        pending = len(self.queue)
         request_id = self.request_id
         self.reset()
         Publisher.sendMessage(topic, request_id=request_id)
-        return pending
 
     def reset(self):
         self.complete_target()
         self.finish()
-        self.queue.clear()
-        self.run_number = 0
         self.completed_request_id = None

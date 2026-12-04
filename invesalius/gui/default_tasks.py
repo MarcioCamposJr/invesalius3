@@ -347,13 +347,7 @@ class UpperTaskPanel(wx.Panel):
             Publisher.subscribe(self.OnOverwrite, "Create surface from index")
             Publisher.subscribe(self.OnFoldSurface, "Fold surface task")
             Publisher.subscribe(self.OnFoldExport, "Fold export task")
-        else:
-            Publisher.subscribe(self.OnShowSimnibs, "Show SimNIBS task")
         Publisher.subscribe(self.OnEnableState, "Enable state project")
-
-    def OnShowSimnibs(self):
-        self.fold_panel.Expand(self.fold_panel.GetFoldPanel(0))
-        self.Layout()
 
     def OnOverwrite(self, surface_parameters):
         self.overwrite = surface_parameters["options"]["overwrite"]

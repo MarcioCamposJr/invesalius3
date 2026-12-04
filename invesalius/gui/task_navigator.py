@@ -3576,11 +3576,11 @@ class MarkersPanel(wx.Panel, ColumnSorterMixin):
 
         menu_id.AppendSeparator()
 
-        if is_coil_target:
-            menu_id.AppendSubMenu(self.CreateSimnibsMenu(focused_marker), _("E-field"))
-
         # Show 'Set as target'/'Unset target' menu item only if the marker is a coil target.
         if is_coil_target:
+            simnibs_menu = self.CreateSimnibsMenu(focused_marker)
+            if simnibs_menu is not None:
+                menu_id.AppendSubMenu(simnibs_menu, _("E-field"))
             # 'Create target grid' menu item for coil targets.
             grid_menu_item = menu_id.Append(unique_menu_id + 19, _("Create target grid"))
             menu_id.Bind(wx.EVT_MENU, self.OnCreateTargetGrid, grid_menu_item)
@@ -3687,7 +3687,9 @@ class MarkersPanel(wx.Panel, ColumnSorterMixin):
         Publisher.sendMessage_no_hook(
             "Request SimNIBS target readiness", marker=marker, callback=states.append
         )
-        state = states[0] if states else {"ready": False, "reason": _("SimNIBS is not available.")}
+        if not states or not states[0]["configured"]:
+            return None
+        state = states[0]
         menu = wx.Menu()
         new = menu.Append(wx.ID_ANY, _("New simulation..."))
         new.Enable(state["ready"])
@@ -3698,11 +3700,6 @@ class MarkersPanel(wx.Panel, ColumnSorterMixin):
             ),
             new,
         )
-        if not state["ready"]:
-            reason = menu.Append(wx.ID_ANY, state["reason"].replace("\n", " "))
-            reason.Enable(False)
-        configure = menu.Append(wx.ID_ANY, _("Configure SimNIBS..."))
-        menu.Bind(wx.EVT_MENU, lambda evt: Publisher.sendMessage("Show SimNIBS task"), configure)
         if marker.efield_simulations:
             menu.AppendSeparator()
         totals = {}
