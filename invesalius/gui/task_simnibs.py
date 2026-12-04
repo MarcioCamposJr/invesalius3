@@ -356,7 +356,7 @@ class InnerTaskPanel(wx.Panel):
     def _subscribe(self):
         Publisher.subscribe(self._on_efield_loaded, TOPIC_EFIELD_LOADED)
         Publisher.subscribe(self._on_progress, TOPIC_PROGRESS)
-        Publisher.subscribe(self._on_error, TOPIC_ERROR)
+        Publisher.subscribe(self._on_remote_error, TOPIC_ERROR)
         Publisher.subscribe(self._on_charm_done, TOPIC_CHARM_DONE)
         Publisher.subscribe(self._on_coil_pose, TOPIC_COIL_POSE)
         Publisher.subscribe(self._on_set_target, TOPIC_SET_TARGET)
@@ -364,6 +364,55 @@ class InnerTaskPanel(wx.Panel):
         Publisher.subscribe(self._on_efield_painted, TOPIC_EFIELD_PAINTED)
         Publisher.subscribe(self._on_surface_added, TOPIC_SURFACE_ADDED)
         Publisher.subscribe(self._on_remote_connection, "Remote connection changed")
+        Publisher.subscribe(self._on_close_project, "Close project data")
+        Publisher.subscribe(self._on_open_nifti, "SimNIBS open nifti")
+
+    def _accept_response(self, request_id, kinds):
+        if request_id is None and self.execution.running is not None:
+            self._on_error(
+                _(
+                    "The SimNIBS server does not identify its responses. Update the server before running another job."
+                )
+            )
+            return False
+        return self.execution.accepts(request_id, kinds)
+
+    def _on_remote_error(self, message, request_id=None):
+        if self._accept_response(request_id, ("charm", "sim", "convert")):
+            self._on_error(message)
+
+    def _on_open_nifti(self, filepath, request_id=None):
+        if request_id is not None and request_id == self.execution.completed_request_id:
+            Publisher.sendMessage("Open other files", filepath=filepath)
+
+    def _on_close_project(self):
+        try:
+            if self.execution.running in ("charm", "sim"):
+                self.execution.cancel(self.execution.running)
+        except ConnectionError:
+            log.warning("Could not send cancellation while closing the project")
+        finally:
+            self.execution.reset()
+        self._StopPulse()
+        self._matsimnibs = self._latest_matsimnibs = None
+        self._m2m_path = None
+        self._target_name = ""
+        self._sim_output_is_auto = True
+        self._pose_markers.clear()
+        self._mask_index_by_name.clear()
+        self.combo_poses.SetItems([])
+        self.txt_m2m.SetValue("")
+        self.txt_sim_out.SetValue("")
+        self._show_pose_source()
+        self._on_efield_painted([], [])
+        self.btn_run_sim.Enable(False)
+        self.btn_cancel_sim.Enable(False)
+        self.btn_run_charm.Enable(True)
+        self.btn_cancel_charm.Enable(False)
+        for gauge in (self.gauge_charm, self.gauge_sim, self.gauge_efield):
+            gauge.SetValue(0)
+        self.lbl_charm.SetLabel(_("When ready: "))
+        self.lbl_sim.SetLabel(_("Load head surfaces first."))
 
     def _on_remote_connection(self, connected):
         if not connected and self.execution.running is not None:
@@ -1012,7 +1061,9 @@ class InnerTaskPanel(wx.Panel):
         self.btn_cancel_charm.Enable(False)
         self.lbl_charm.SetLabel(_("Cancel requested."))
 
-    def _on_charm_done(self, m2m_dir):
+    def _on_charm_done(self, m2m_dir, request_id=None):
+        if not self._accept_response(request_id, ("charm",)):
+            return
         self.execution.finish()
         self.btn_run_charm.Enable(True)
         self.btn_cancel_charm.Enable(False)
@@ -1396,7 +1447,9 @@ class InnerTaskPanel(wx.Panel):
             else _("Cancel requested.")
         )
 
-    def _on_efield_loaded(self, result_msh):
+    def _on_efield_loaded(self, result_msh, request_id=None):
+        if not self._accept_response(request_id, ("sim", "convert")):
+            return
         converting = self.execution.running == "convert"
         self.execution.finish()
         self._StopPulse()
@@ -1428,7 +1481,9 @@ class InnerTaskPanel(wx.Panel):
         if self._pulse_timer.IsRunning():
             self._pulse_timer.Stop()
 
-    def _on_progress(self, message, percent):
+    def _on_progress(self, message, percent, request_id=None):
+        if not self._accept_response(request_id, ("charm", "sim", "convert")):
+            return
         if self.execution.running == "charm":
             self.gauge_charm.SetValue(int(percent or 0))
             self.lbl_charm.SetLabel(message)

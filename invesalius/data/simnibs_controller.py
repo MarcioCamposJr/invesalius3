@@ -1,5 +1,7 @@
 """SimNIBS job requests and the sequential simulation queue."""
 
+from uuid import uuid4
+
 from invesalius.i18n import tr as _
 from invesalius.pubsub import pub as Publisher
 
@@ -15,12 +17,16 @@ class SimnibsController:
         self.running = None
         self.queue = []
         self.run_number = 0
+        self.request_id = None
+        self.completed_request_id = None
 
     def start(self, kind, **request):
         self.ensure_available()
         self.running = kind
+        self.request_id = uuid4().hex
+        self.completed_request_id = None
         try:
-            Publisher.sendMessage(_RUN_TOPICS[kind], **request)
+            Publisher.sendMessage(_RUN_TOPICS[kind], request_id=self.request_id, **request)
         except Exception:
             self.reset()
             raise
@@ -60,17 +66,25 @@ class SimnibsController:
         return run
 
     def finish(self):
+        self.completed_request_id = self.request_id
+        self.request_id = None
         self.running = None
 
+    def accepts(self, request_id, kinds):
+        return request_id is not None and request_id == self.request_id and self.running in kinds
+
     def cancel(self, kind):
+        if self.running != kind:
+            return 0
         topic = "SimNIBS: Cancel charm" if kind == "charm" else "SimNIBS: Cancel simulation"
-        Publisher.sendMessage(topic)
         pending = len(self.queue)
-        self.queue.clear()
-        self.finish()
+        request_id = self.request_id
+        self.reset()
+        Publisher.sendMessage(topic, request_id=request_id)
         return pending
 
     def reset(self):
         self.finish()
         self.queue.clear()
         self.run_number = 0
+        self.completed_request_id = None
