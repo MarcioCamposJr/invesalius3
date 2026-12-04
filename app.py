@@ -51,6 +51,7 @@ if sys.platform not in ("win32", "darwin"):
     os.environ["GDK_BACKEND"] = "x11"
 
 import wx
+from vtkmodules.vtkCommonCore import vtkLogger
 from wx.adv import SPLASH_CENTRE_ON_SCREEN, SPLASH_TIMEOUT, SplashScreen
 
 # import invesalius.error_handling
@@ -630,6 +631,7 @@ def init():
 
     Mostly file-system related initializations.
     """
+    vtkLogger.SetStderrVerbosity(vtkLogger.VERBOSITY_WARNING)
     # Is needed because of pyinstaller
     multiprocessing.freeze_support()
 
