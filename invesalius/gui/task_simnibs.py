@@ -1062,9 +1062,15 @@ class InnerTaskPanel(wx.Panel):
                 tmp = fh.name
             try:
                 nib.save(mask_img, tmp)
-                Publisher.sendMessage("Import Nifti mask", filepath=tmp, mask_name=name)
                 proj = prj.Project()
-                idx = max(proj.mask_dict.keys())
+                existing_indexes = set(proj.mask_dict)
+                Publisher.sendMessage(
+                    "Import Nifti mask", filepath=tmp, mask_name=name, raise_errors=True
+                )
+                imported = set(proj.mask_dict) - existing_indexes
+                if len(imported) != 1:
+                    raise ValueError(_("The tissue mask was not imported."))
+                idx = imported.pop()
                 created.append((idx, name))
             except Exception as exc:
                 wx.MessageBox(

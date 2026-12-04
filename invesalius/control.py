@@ -262,7 +262,9 @@ class Controller:
         if filepath:
             Publisher.sendMessage("Import Nifti mask", filepath=filepath)
 
-    def OnImportMaskNifti(self, filepath: "str | bytes", mask_name: str = "") -> None:
+    def OnImportMaskNifti(
+        self, filepath: "str | bytes", mask_name: str = "", raise_errors: bool = False
+    ) -> None:
         try:
             if isinstance(filepath, bytes):
                 filepath = filepath.decode("utf-8")
@@ -298,26 +300,30 @@ class Controller:
             thresh = (0, 255)
             colour = const.MASK_COLOUR[len(prj.Project().mask_dict) % len(const.MASK_COLOUR)]
 
+            existing_indexes = set(prj.Project().mask_dict)
             Publisher.sendMessage("Create new mask", mask_name=name, thresh=thresh, colour=colour)
 
             mask = self.Slice.current_mask
-            if mask:
-                # Mask matrix has shape (Z+1, Y+1, X+1) with padding at index 0. Re-assign correctly.
-                mask.matrix[1:, 1:, 1:] = mask_data
-                mask.was_edited = True
-                # Trigger full volume re-render for mask overlay
-                mask.modified(all_volume=True)
-                # Discard stale buffers and refresh 2D slice viewers
-                for buffer_ in self.Slice.buffer_slices.values():
-                    buffer_.discard_vtk_mask()
-                    buffer_.discard_mask()
-                Publisher.sendMessage("Reload actual slice")
+            if mask is None or mask.index in existing_indexes:
+                raise ValueError(_("Could not create the imported mask."))
+            # Mask matrix has shape (Z+1, Y+1, X+1) with padding at index 0. Re-assign correctly.
+            mask.matrix[1:, 1:, 1:] = mask_data
+            mask.was_edited = True
+            # Trigger full volume re-render for mask overlay
+            mask.modified(all_volume=True)
+            # Discard stale buffers and refresh 2D slice viewers
+            for buffer_ in self.Slice.buffer_slices.values():
+                buffer_.discard_vtk_mask()
+                buffer_.discard_mask()
+            Publisher.sendMessage("Reload actual slice")
 
             Publisher.sendMessage(
                 "Update status text in GUI", label=_("Mask imported successfully.")
             )
 
         except Exception as e:
+            if raise_errors:
+                raise
             dialogs.ErrorMessageBox(None, _("Error importing mask"), str(e)).ShowModal()
 
     def OnShowExportMaskDialog(self, mask_indexes: list) -> None:
@@ -507,56 +513,56 @@ class Controller:
     def OpenProject(self, filepath: "str | Path") -> None:
         """
         Open a .inv3 project file with progress dialog and cancellation support.
-        
+
         Args:
             filepath: Path to the .inv3 project file
         """
         from invesalius.gui import dialogs
-        
+
         path = os.path.abspath(filepath)
 
         # Show busy cursor during loading (main window)
         Publisher.sendMessage("Begin busy cursor")
-        
+
         # Create progress dialog (modal - cancel button remains clickable)
         progress_dlg = dialogs.ProjectLoadProgressDialog()
-        
+
         try:
             proj = prj.Project()
-            
+
             # Define progress callback
             def progress_callback(value, message):
                 """Update progress dialog and check for cancellation."""
                 return progress_dlg.Update(value, message)
-            
+
             # Load project with progress updates
             result = proj.OpenPlistProject(path, progress_callback)
-            
+
             # Check if loading was cancelled
             if result is False or progress_dlg.WasCancelled():
                 progress_dlg.Close()
-                
+
                 # Clean up the partially loaded project
                 proj.Close()
-                
+
                 # End busy cursor
                 Publisher.sendMessage("End busy cursor")
-                
+
                 # Show cancellation message
                 wx.MessageBox(
                     _("Project loading was cancelled."),
                     _("Load Cancelled"),
-                    wx.OK | wx.ICON_INFORMATION
+                    wx.OK | wx.ICON_INFORMATION,
                 )
                 return
-            
+
             # Update progress
             if not progress_dlg.Update(96, _("Initializing project...")):
                 progress_dlg.Close()
                 proj.Close()
                 Publisher.sendMessage("End busy cursor")
                 return
-            
+
             proj.SetAcquisitionModality(proj.modality)
             self.Slice = sl.Slice()
             self.Slice._open_image_matrix(
@@ -570,7 +576,9 @@ class Controller:
             else:
                 self.Slice.affine = np.identity(4)
 
-            Publisher.sendMessage("Update threshold limits list", threshold_range=proj.threshold_range)
+            Publisher.sendMessage(
+                "Update threshold limits list", threshold_range=proj.threshold_range
+            )
 
             # Update progress
             if not progress_dlg.Update(98, _("Loading project into interface...")):
@@ -584,13 +592,13 @@ class Controller:
             session = ses.Session()
             session.OpenProject(path)  # Use absolute path, not original filepath
             Publisher.sendMessage("Enable state project", state=True)
-            
+
             # Complete - dialog will auto-hide at 100%
             progress_dlg.Update(100, _("Project loaded successfully!"))
-            
+
             # End busy cursor after successful load
             Publisher.sendMessage("End busy cursor")
-            
+
         except Exception as e:
             # Handle any errors during loading
             progress_dlg.Close()
@@ -598,7 +606,7 @@ class Controller:
             wx.MessageBox(
                 _("Error loading project: {}").format(str(e)),
                 _("Load Error"),
-                wx.OK | wx.ICON_ERROR
+                wx.OK | wx.ICON_ERROR,
             )
         finally:
             # Ensure progress dialog is closed
@@ -704,7 +712,9 @@ class Controller:
     def OnUpdateBitmapLoad(self, data: Optional[Sequence[int]]) -> None:
         self.Progress(data, "Cancel bitmap load")
 
-    def Progress(self, data: Optional[Sequence[int]], cancel_msg: str = "Cancel DICOM load") -> None:
+    def Progress(
+        self, data: Optional[Sequence[int]], cancel_msg: str = "Cancel DICOM load"
+    ) -> None:
         if data:
             message = _("Loading file %d of %d ...") % (data[0], data[1])
             if not (self.progress_dialog):
