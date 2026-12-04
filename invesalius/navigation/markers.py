@@ -24,6 +24,7 @@ import invesalius.session as ses
 from invesalius.data.markers.grid_generator import GridGenerator
 from invesalius.data.markers.marker import Marker, MarkerType
 from invesalius.data.markers.marker_transformator import MarkerTransformator
+from invesalius.project import Project
 from invesalius.pubsub import pub as Publisher
 from invesalius.utils import Singleton
 
@@ -34,11 +35,41 @@ class MarkersControl(metaclass=Singleton):
         self.nav_status = False
         self.navigation = navigation
         self.transformator = MarkerTransformator()
+        self._loading_project = False
+        Publisher.subscribe(self.OnProjectState, "Enable state project")
+        Publisher.subscribe(self.OnSimulationsChanged, "Coil target simulations removed")
+        Publisher.subscribe(self.OnSimulationsChanged, "Coil target simulations changed")
+
+    def OnSimulationsChanged(self, marker):
+        if any(item is marker for item in self.list):
+            self.SaveState()
+
+    def OnProjectState(self, state):
+        if not state:
+            return
+        known = {marker.marker_uuid for marker in self.list}
+        self._loading_project = True
+        try:
+            for saved in Project().simnibs.get("targets", []):
+                if saved.get("marker_uuid") not in known:
+                    marker = Marker().from_dict(saved)
+                    if marker.marker_type == MarkerType.COIL_TARGET:
+                        self.AddMarker(marker, render=False)
+                        known.add(marker.marker_uuid)
+        finally:
+            self._loading_project = False
+        self.SaveState()
 
     def SaveState(self) -> None:
         state = [marker.to_dict() for marker in self.list]
+        targets = [
+            marker.to_dict() for marker in self.list if marker.marker_type == MarkerType.COIL_TARGET
+        ]
 
         session = ses.Session()
+        if not self._loading_project and targets != Project().simnibs.get("targets", []):
+            Project().simnibs["targets"] = targets
+            session.ChangeProject()
         session.SetState("markers", state)
 
     def LoadState(self) -> None:
@@ -98,6 +129,7 @@ class MarkersControl(metaclass=Singleton):
     #       currently not be used outside this class.
     def DeleteMarker(self, marker_id: int, render: bool = True) -> None:
         marker = self.list[marker_id]
+        marker.clear_efield_simulations()
         if marker.is_target:
             self.UnsetTarget(marker_id)
         if marker.is_point_of_interest:

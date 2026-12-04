@@ -4,7 +4,10 @@ import uuid
 from datetime import datetime
 from enum import Enum
 
+import numpy as np
+
 import invesalius.data.imagedata_utils as imagedata_utils
+from invesalius.pubsub import pub as Publisher
 
 
 class MarkerType(Enum):
@@ -80,6 +83,7 @@ class Marker:
     # in micro Volts (but scale in milli Volts for display)
     mep_value: float = dataclasses.field(default=None)
     brain_target_list: list = dataclasses.field(default_factory=list)
+    efield_simulations: list = dataclasses.field(default_factory=list)
     timestamp: str = dataclasses.field(
         default_factory=lambda: datetime.now().isoformat(timespec="seconds")
     )
@@ -91,7 +95,11 @@ class Marker:
 
     @position.setter
     def position(self, new_position):
-        self.x, self.y, self.z = new_position
+        x, y, z = new_position
+        changed = not np.array_equal(self.position, [x, y, z])
+        self.x, self.y, self.z = x, y, z
+        if changed:
+            self.clear_efield_simulations()
 
     # alpha, beta, gamma can be jointly accessed as orientation
     @property
@@ -100,7 +108,25 @@ class Marker:
 
     @orientation.setter
     def orientation(self, new_orientation):
-        self.alpha, self.beta, self.gamma = new_orientation
+        alpha, beta, gamma = new_orientation
+        changed = not np.array_equal(self.orientation, [alpha, beta, gamma])
+        self.alpha, self.beta, self.gamma = alpha, beta, gamma
+        if changed:
+            self.clear_efield_simulations()
+
+    def confirm_pose_edit(self):
+        if not self.efield_simulations:
+            return True
+        answers = []
+        Publisher.sendMessage_no_hook(
+            "Confirm coil target edit", marker=self, callback=answers.append
+        )
+        return bool(answers and answers[0])
+
+    def clear_efield_simulations(self):
+        if self.efield_simulations:
+            self.efield_simulations.clear()
+            Publisher.sendMessage_no_hook("Coil target simulations removed", marker=self)
 
     # alpha, beta, gamma can be jointly accessed as orientation
     @property
@@ -172,6 +198,7 @@ class Marker:
                 field.name != "version"
                 and field.name != "marker_uuid"
                 and field.name != "visualization"
+                and field.name != "efield_simulations"
             )
         ]
         res.extend(["x_world", "y_world", "z_world", "alpha_world", "beta_world", "gamma_world"])
@@ -186,6 +213,7 @@ class Marker:
                 field.name == "version"
                 or field.name == "marker_uuid"
                 or field.name == "visualization"
+                or field.name == "efield_simulations"
             ):
                 continue
 
@@ -273,6 +301,7 @@ class Marker:
             "brain_target_list": self.brain_target_list,
             "marker_uuid": self.marker_uuid,
             "timestamp": self.timestamp,
+            "efield_simulations": copy.deepcopy(self.efield_simulations),
         }
 
     def from_dict(self, d):
@@ -340,6 +369,29 @@ class Marker:
         self.brain_target_list = brain_target_list
         self.marker_uuid = marker_uuid
         self.timestamp = timestamp
+        self.efield_simulations = copy.deepcopy(d.get("efield_simulations", []))
+        if not isinstance(self.efield_simulations, list):
+            raise ValueError("Invalid E-field simulation history.")
+        for simulation in self.efield_simulations:
+            if not isinstance(simulation, dict) or not all(
+                isinstance(simulation.get(key), str) for key in ("id", "coil", "status", "filepath")
+            ):
+                raise ValueError("Invalid E-field simulation record.")
+            pose = np.asarray(simulation.get("pose"), dtype=float)
+            didt = simulation.get("didt")
+            if (
+                pose.shape != (6,)
+                or not np.isfinite(pose).all()
+                or isinstance(didt, bool)
+                or not isinstance(didt, int | float)
+                or not np.isfinite(didt)
+            ):
+                raise ValueError("Invalid pose or intensity in E-field simulation history.")
+            if simulation.get("status") == "running":
+                simulation["status"] = "cancelled"
+                simulation["error"] = (
+                    "The simulation was interrupted before the project was reopened."
+                )
 
         return self
 
@@ -350,7 +402,7 @@ class Marker:
 
         # Manually copy all attributes except the visualization and the marker_uuid.
         for field in dataclasses.fields(self):
-            if field.name != "visualization" and field.name != "marker_uuid":
+            if field.name not in ("visualization", "marker_uuid", "efield_simulations"):
                 setattr(new_marker, field.name, copy.deepcopy(getattr(self, field.name)))
 
         # Give the duplicate marker unique uuid

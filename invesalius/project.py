@@ -18,6 +18,7 @@
 # --------------------------------------------------------------------------
 
 import datetime
+import json
 import os
 import plistlib
 import shutil
@@ -100,6 +101,7 @@ class Project(metaclass=Singleton):
         # Image fiducials for navigation
         self.image_fiducials = np.full([3, 3], np.nan)
         self.active_image_version = "original"
+        self.simnibs = {}
 
         # self.surface_quality_list = ["Low", "Medium", "High", "Optimal *",
         #                             "Custom"i]
@@ -285,6 +287,7 @@ class Project(metaclass=Singleton):
             "scalar_range": self.threshold_range,
             "spacing": self.spacing,
             "image_fiducials": self.image_fiducials.tolist(),
+            "simnibs": json.dumps(self.simnibs),
         }
 
         # Add optional fields only if they are not None (plistlib doesn't support None)
@@ -466,6 +469,17 @@ class Project(metaclass=Singleton):
         self.spacing = tuple(project["spacing"])
 
         self.compress = project.get("compress", True)
+        self.simnibs = json.loads(project.get("simnibs", "{}"))
+        if (
+            not isinstance(self.simnibs, dict)
+            or not isinstance(self.simnibs.get("targets", []), list)
+            or not all(isinstance(target, dict) for target in self.simnibs.get("targets", []))
+            or not isinstance(self.simnibs.get("configuration", {}), dict)
+            or not all(
+                isinstance(value, str) for value in self.simnibs.get("configuration", {}).values()
+            )
+        ):
+            raise ValueError("Invalid SimNIBS project metadata.")
 
         # Opening the matrix containing the slices
         filepath: str = os.path.join(dirpath, project["matrix"]["filename"])
