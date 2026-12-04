@@ -31,6 +31,10 @@ class RemoteControl:
         self._remote_host = remote_host
         self._connected = False
         self._sio = None
+        Publisher.subscribe(self._report_connection, "Request remote connection status")
+
+    def _report_connection(self, callback):
+        callback(self._connected)
 
     def _on_connect(self):
         print("Connected to {}".format(self._remote_host))
@@ -39,6 +43,7 @@ class RemoteControl:
     def _on_disconnect(self):
         print("Disconnected")
         self._connected = False
+        wx.CallAfter(Publisher.sendMessage_no_hook, "Remote connection changed", connected=False)
 
     def _to_neuronavigation(self, msg):
         topic = msg["topic"]
@@ -70,6 +75,9 @@ class RemoteControl:
 
         def _emit(topic, data):
             # print("Emitting data {} to topic {}".format(data, topic))
+            simnibs_request = isinstance(topic, str) and topic.startswith("SimNIBS:")
+            if simnibs_request and not self._connected:
+                raise ConnectionError("The remote connection is disconnected.")
             try:
                 if isinstance(topic, str):
                     self._sio.emit(
@@ -79,9 +87,8 @@ class RemoteControl:
                             "data": data,
                         },
                     )
-            except TypeError:
-                pass
-            except socketio.exceptions.BadNamespaceError:
-                pass
+            except (TypeError, socketio.exceptions.BadNamespaceError) as exc:
+                if simnibs_request:
+                    raise ConnectionError("The SimNIBS request could not be sent.") from exc
 
         Publisher.add_sendMessage_hook(_emit)

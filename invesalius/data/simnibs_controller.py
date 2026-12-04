@@ -1,5 +1,6 @@
 """SimNIBS job requests and the sequential simulation queue."""
 
+from invesalius.i18n import tr as _
 from invesalius.pubsub import pub as Publisher
 
 _RUN_TOPICS = {
@@ -16,10 +17,28 @@ class SimnibsController:
         self.run_number = 0
 
     def start(self, kind, **request):
+        self.ensure_available()
         self.running = kind
-        Publisher.sendMessage(_RUN_TOPICS[kind], **request)
+        try:
+            Publisher.sendMessage(_RUN_TOPICS[kind], **request)
+        except Exception:
+            self.reset()
+            raise
+
+    def ensure_available(self):
+        if self.running is not None:
+            raise RuntimeError(_("Another SimNIBS operation is already running."))
+        connections = []
+        Publisher.sendMessage_no_hook(
+            "Request remote connection status", callback=connections.append
+        )
+        if not any(connections) or Publisher.sendMessage_hook is None:
+            raise ConnectionError(
+                _("No remote server is connected. Start InVesalius with --remote-host.")
+            )
 
     def queue_simulations(self, runs, **configuration):
+        self.ensure_available()
         self.queue = [
             {
                 **configuration,
@@ -32,6 +51,7 @@ class SimnibsController:
         self.run_number = 0
 
     def start_next(self):
+        self.ensure_available()
         run = self.queue.pop(0)
         request = run.copy()
         request.pop("name")

@@ -363,6 +363,21 @@ class InnerTaskPanel(wx.Panel):
         Publisher.subscribe(self._on_unset_target, TOPIC_UNSET_TARGET)
         Publisher.subscribe(self._on_efield_painted, TOPIC_EFIELD_PAINTED)
         Publisher.subscribe(self._on_surface_added, TOPIC_SURFACE_ADDED)
+        Publisher.subscribe(self._on_remote_connection, "Remote connection changed")
+
+    def _on_remote_connection(self, connected):
+        if not connected and self.execution.running is not None:
+            self._on_error(
+                _("The remote connection was lost. The server may still be processing the job.")
+            )
+
+    def _start_execution(self, kind, **request):
+        try:
+            self.execution.start(kind, **request)
+        except (RuntimeError, ConnectionError) as exc:
+            wx.MessageBox(str(exc), _("SimNIBS"), wx.ICON_WARNING)
+            return False
+        return True
 
     def _build_ui(self):
         # HEAD MODEL
@@ -972,14 +987,15 @@ class InnerTaskPanel(wx.Panel):
             return
 
         mri_files = [t1] + ([t2] if t2 else [])
-        self.execution.start(
+        if not self._start_execution(
             "charm",
             subject_dir=subject_dir,
             mri_files=mri_files,
             forcerun=forcerun,
             force_qform=force_qform,
             force_sform=force_sform,
-        )
+        ):
+            return
 
         self.btn_run_charm.Enable(False)
         self.btn_cancel_charm.Enable(True)
@@ -987,7 +1003,11 @@ class InnerTaskPanel(wx.Panel):
         self.lbl_charm.SetLabel(_("Sent to SimNIBS server…"))
 
     def OnCancelCharm(self, _evt):
-        self.execution.cancel("charm")
+        try:
+            self.execution.cancel("charm")
+        except ConnectionError as exc:
+            self._on_error(str(exc))
+            return
         self.btn_run_charm.Enable(True)
         self.btn_cancel_charm.Enable(False)
         self.lbl_charm.SetLabel(_("Cancel requested."))
@@ -1270,9 +1290,13 @@ class InnerTaskPanel(wx.Panel):
             return
 
         overwrite = self.chk_overwrite.GetValue()
-        self.execution.queue_simulations(
-            runs, m2m_dir=m2m_path, coil=coil, didt=didt, overwrite=overwrite
-        )
+        try:
+            self.execution.queue_simulations(
+                runs, m2m_dir=m2m_path, coil=coil, didt=didt, overwrite=overwrite
+            )
+        except (RuntimeError, ConnectionError) as exc:
+            wx.MessageBox(str(exc), _("SimNIBS"), wx.ICON_WARNING)
+            return
         self._start_next_run()
 
     def _plan_runs(self, base_out_dir: str) -> list:
@@ -1340,7 +1364,11 @@ class InnerTaskPanel(wx.Panel):
 
     def _start_next_run(self) -> None:
         """Send the first queued pose to the server."""
-        run = self.execution.start_next()
+        try:
+            run = self.execution.start_next()
+        except (RuntimeError, ConnectionError) as exc:
+            self._on_error(str(exc))
+            return
         total = self.execution.run_number + len(self.execution.queue)
         self.btn_run_sim.Enable(False)
         self.btn_cancel_sim.Enable(True)
@@ -1355,7 +1383,11 @@ class InnerTaskPanel(wx.Panel):
             self.lbl_sim.SetLabel(_("Sent to SimNIBS server…"))
 
     def OnCancelSimulation(self, _evt):
-        pending = self.execution.cancel("sim")
+        try:
+            pending = self.execution.cancel("sim")
+        except ConnectionError as exc:
+            self._on_error(str(exc))
+            return
         self.btn_run_sim.Enable(True)
         self.btn_cancel_sim.Enable(False)
         self.lbl_sim.SetLabel(
@@ -1563,20 +1595,8 @@ class InnerTaskPanel(wx.Panel):
             self._load_efield_result(path)
 
     def _convert_efield_result(self, filepath: str) -> None:
-        if Publisher.sendMessage_hook is None:
-            wx.MessageBox(
-                _(
-                    "A .msh has to be converted by the SimNIBS server, but InVesalius "
-                    "is not connected to one.\n\n"
-                    "Start it with --remote-host, or select a .vtk/.vtp surface that "
-                    "has already been converted."
-                ),
-                _("SimNIBS"),
-                wx.ICON_WARNING,
-            )
+        if not self._start_execution("convert", result_msh=filepath):
             return
-
-        self.execution.start("convert", result_msh=filepath)
         self._StartPulse()
         self.gauge_efield.SetValue(0)
         self.lbl_efield.SetLabel(
