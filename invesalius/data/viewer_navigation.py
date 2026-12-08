@@ -46,6 +46,7 @@ from invesalius.data.navigation_scene import NavigationScene
 from invesalius.data.visualization.eeg_visualizer import EEGElectrodeVisualizer
 from invesalius.data.visualization.probe_visualizer import ProbeVisualizer
 from invesalius.data.visualization.vector_field_visualizer import VectorFieldVisualizer
+from invesalius.i18n import tr as _
 from invesalius.math_utils import inner1d
 from invesalius.navigation.eeg_electrodes import EEGElectrodeManager
 from invesalius.navigation.efield_navigation import EFieldNavigation
@@ -68,6 +69,7 @@ class NavigationView:
         self._dual_navigation = False
         self._target_mode_requested = False
         self._dual_navigation_coils = ()
+        self._coil_collision_status = None
         self._secondary_scene = None
         self._secondary_anatomy_props = set()
         self._secondary_camera_needs_fit = False
@@ -87,6 +89,7 @@ class NavigationView:
         self._initialize_navigation_state()
         self._initialize_navigation_visualizers()
         self._create_navigation_renderer()
+        self._initialize_coil_collision_text()
         self._bind_events()
         self._restore_navigation_markers(self._markers.values())
         self._update_fps_visibility()
@@ -222,6 +225,7 @@ class NavigationView:
             self._initialize_navigation_ui()
         self._update_fps_visibility()
         self.UpdateSourceTimeline()
+        self.UpdateCoilCollisionDistance()
         self.view.UpdateRender()
 
     def deactivate(self):
@@ -231,6 +235,7 @@ class NavigationView:
         self._navigation_interaction_state = self.view.interaction_style.stack.copy()
         self._active = False
         self.UpdateSourceTimeline()
+        self.UpdateCoilCollisionDistance()
         self.view.nav_status = False
         self.view.target_mode = False
         self._update_fps_visibility()
@@ -346,6 +351,7 @@ class NavigationView:
         self._secondary_scene = scene
         self._secondary_camera_needs_fit = True
         self.scenes.append(scene)
+        scene.ren.AddActor2D(self.coil_collision_text.actor)
         scene.initialize_visualizers(
             self.vector_field_visualizer,
             interactor=self.interactor,
@@ -645,6 +651,7 @@ class NavigationView:
             self.view.orientation_widget.SetViewport(
                 *self._map_dual_viewport((0.85, 0.0, 1.0, 0.15), 0)
             )
+        self.UpdateCoilCollisionDistance()
 
     def _initialize_navigation_state(self):
         self.obj_axes = None
@@ -757,6 +764,7 @@ class NavigationView:
                 self.fps_text.SetValue(f"FPS: {fps:0.1f}")
 
     def _bind_events(self):
+        Publisher.subscribe(self.OnCoilCollisionStatus, "Update coil collision status")
         Publisher.subscribe(self.SetDualNavigation, "Dual navigation changed")
         Publisher.subscribe(self.OnAddMarker, "Add marker")
         Publisher.subscribe(self.OnDeleteMarker, "Delete marker")
@@ -790,6 +798,50 @@ class NavigationView:
         Publisher.subscribe(self.GetPeelCenters, "Get peel centers and normals")
         Publisher.subscribe(self.InitLocatorViewer, "Get init locator")
 
+    def _initialize_coil_collision_text(self):
+        self.coil_collision_text = NavigationScene.create_distance_text()
+        self.coil_collision_text.SetPosition(const.TEXT_POS_RIGHT_DOWN)
+        self.coil_collision_text.SetJustificationToRight()
+        self.coil_collision_text.Hide()
+
+    def OnCoilCollisionStatus(self, status):
+        if self._disposed or not self._active or not self._dual_navigation:
+            return
+        self._coil_collision_status = status
+        self.UpdateCoilCollisionDistance()
+        self.UpdateRender()
+
+    def UpdateCoilCollisionDistance(self):
+        if self._disposed:
+            return
+        if not self._active or not self._dual_navigation:
+            self._coil_collision_status = None
+        status = self._coil_collision_status
+        visible = status is not None
+        if visible:
+            self.coil_collision_text.SetValue(
+                _("Coils: {distance:.1f} mm").format(distance=status["distance_mm"])
+            )
+            colours = {
+                "clear": const.GREEN_COLOR_FLOAT,
+                "approach": const.YELLOW_COLOR_FLOAT,
+                "working": (1.0, 0.5, 0.0),
+                "stop": (1.0, 0.0, 0.0),
+            }
+            stage = "stop" if status["stop_requested"] else status["stage"]
+            self.coil_collision_text.SetColour(colours[stage])
+        if self._secondary_scene is not None:
+            self._secondary_scene.ren.set_prop_visibility(self.coil_collision_text.actor, visible)
+        for item in self.scenes:
+            position = const.TEXT_POS_RIGHT_DOWN
+            if visible:
+                height = max(1, item.ren.GetSize()[1])
+                position = (
+                    position[0],
+                    position[1] + (const.TEXT_SIZE_DISTANCE_DURING_NAVIGATION + 8) / height,
+                )
+            item.coil_name_text.SetPosition(position)
+
     def _timeline_is_maximized(self):
         window = self.view
         while window.GetParent() is not None:
@@ -809,6 +861,7 @@ class NavigationView:
     def _on_timeline_size(self, event):
         event.Skip()
         wx.CallAfter(self.UpdateSourceTimeline)
+        wx.CallAfter(self.UpdateCoilCollisionDistance)
 
     def UpdateSourceTimeline(self, mode=None):
         if self._disposed:
@@ -1086,12 +1139,14 @@ class NavigationView:
             )
 
     def OnSelectCoil(self, coil_name, coil_registration):
+        wx.CallAfter(self.UpdateCoilCollisionDistance)
         if coil_registration is not None:
             for scene in self.scenes:
                 if scene.coil_name == coil_name:
                     scene.refresh_target_coil()
 
     def OnMainCoilChanged(self, coil_name):
+        wx.CallAfter(self.UpdateCoilCollisionDistance)
         self._main_coil = coil_name
         if not self._dual_navigation:
             self._associate_scene_with_coil(self.scene, coil_name)

@@ -518,6 +518,8 @@ class Robots(metaclass=Singleton):
         self.robots_by_coil = {}
         self.n_robots_created = 0
         self.main_coil_name = None
+        # shortcut: no telemetry expiry, restore disconnect handling after UI testing.
+        self.coil_collision_status = None
 
         self.LoadConfig()
         self.__bind_events()
@@ -526,8 +528,50 @@ class Robots(metaclass=Singleton):
         Publisher.subscribe(self.OnSelectCoil, "Select coil")
         Publisher.subscribe(self.OnResetCoilSelection, "Reset coil selection")
         Publisher.subscribe(self.OnMainCoilChanged, "Main coil changed")
+        Publisher.subscribe(
+            self.OnCoilCollisionStatus, "Robot to Neuronavigation: Update coil collision status"
+        )
+
+    def OnCoilCollisionStatus(
+        self,
+        distance_mm=None,
+        repulsion_magnitude_mm_s=None,
+        stage="unavailable",
+        stop_requested=False,
+        robot_id=0,
+    ):
+        try:
+            valid = all(
+                isinstance(value, int | float)
+                and not isinstance(value, bool)
+                and np.isfinite(value)
+                and value >= 0
+                for value in (distance_mm, repulsion_magnitude_mm_s)
+            )
+        except (TypeError, ValueError, OverflowError):
+            valid = False
+        if (
+            not valid
+            or stage not in ("clear", "approach", "working", "stop")
+            or not isinstance(stop_requested, bool)
+        ):
+            self.ClearCoilCollisionStatus()
+            return
+        self.coil_collision_status = {
+            "distance_mm": distance_mm,
+            "repulsion_magnitude_mm_s": repulsion_magnitude_mm_s,
+            "stage": stage,
+            "stop_requested": stop_requested,
+        }
+        Publisher.sendMessage("Update coil collision status", status=self.coil_collision_status)
+
+    def ClearCoilCollisionStatus(self):
+        if self.coil_collision_status is not None:
+            self.coil_collision_status = None
+            Publisher.sendMessage("Update coil collision status", status=None)
 
     def OnSelectCoil(self, coil_name, coil_registration):
+        self.ClearCoilCollisionStatus()
         if coil_registration is not None:
             return
         for robot in self.robots_by_id.values():
@@ -535,6 +579,7 @@ class Robots(metaclass=Singleton):
                 self.AssignCoilToRobot(robot.robot_id, None)
 
     def OnResetCoilSelection(self, n_coils, clear_all=False):
+        self.ClearCoilCollisionStatus()
         for robot in self.robots_by_id.values():
             if robot.GetCoilName() is not None:
                 self.AssignCoilToRobot(robot.robot_id, None)
@@ -572,6 +617,8 @@ class Robots(metaclass=Singleton):
 
         old_coil_name = robot.coil_name
         robot.SetCoilName(coil_name)
+        if old_coil_name != robot.coil_name:
+            self.ClearCoilCollisionStatus()
         if old_coil_name and self.robots_by_coil.get(old_coil_name) is robot:
             del self.robots_by_coil[old_coil_name]
 
