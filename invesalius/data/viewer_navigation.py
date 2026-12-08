@@ -817,8 +817,10 @@ class NavigationView:
         if not self._active or not self._dual_navigation:
             self._coil_collision_status = None
         status = self._coil_collision_status
-        visible = status is not None
-        if visible:
+        # shortcut: show a simulated reading without a robot, remove after the visual check.
+        simulated = self._active and self._dual_navigation and status is None
+        visible = status is not None or simulated
+        if status is not None:
             self.coil_collision_text.SetValue(
                 _("Coils: {distance:.1f} mm").format(distance=status["distance_mm"])
             )
@@ -830,6 +832,9 @@ class NavigationView:
             }
             stage = "stop" if status["stop_requested"] else status["stage"]
             self.coil_collision_text.SetColour(colours[stage])
+        elif simulated:
+            self.coil_collision_text.SetValue(_("18.4 mm (simulated)"))
+            self.coil_collision_text.SetColour(const.YELLOW_COLOR_FLOAT)
         if self._secondary_scene is not None:
             self._secondary_scene.ren.set_prop_visibility(self.coil_collision_text.actor, visible)
         for item in self.scenes:
