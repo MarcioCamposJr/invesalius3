@@ -52,6 +52,7 @@ import invesalius.gui.dialogs as dlg
 import invesalius.session as ses
 from invesalius.data.e_field import EFieldBrain
 from invesalius.i18n import tr as _
+from invesalius.navigation.cunibs_field import CuNIBSField
 from invesalius.navigation.efield_navigation import EFieldSurfaceMode
 from invesalius.navigation.navigation import Navigation
 from invesalius.net.neuronavigation_api import NeuronavigationApi
@@ -102,6 +103,7 @@ class InnerTaskPanel(wx.Panel):
         self.sleep_nav = const.SLEEP_NAVIGATION
         self.navigation = navigation
         self.surface_mode = EFieldSurfaceMode(navigation)
+        self._cunibs = None
         self.Bind(wx.EVT_WINDOW_DESTROY, self.OnDestroy)
         self.session = ses.Session()
         #  Check box to enable e-field visualization
@@ -162,6 +164,9 @@ class InnerTaskPanel(wx.Panel):
         btn_act2.SetToolTip(tooltip2)
         btn_act2.Enable(True)
         btn_act2.Bind(wx.EVT_BUTTON, self.OnAddConfig)
+
+        self.btn_cunibs = wx.Button(self, label=_("Start cuNIBS…"))
+        self.btn_cunibs.Bind(wx.EVT_BUTTON, self.OnCuNIBS)
 
         tooltip = _("Save Efield")
         self.btn_save = wx.Button(self, -1, _("Save Efield"), size=wx.Size(80, -1))
@@ -310,6 +315,7 @@ class InnerTaskPanel(wx.Panel):
 
         line_btns = wx.BoxSizer(wx.HORIZONTAL)
         line_btns.Add(btn_act2, 1, wx.LEFT | wx.TOP | wx.RIGHT, 2)
+        line_btns.Add(self.btn_cunibs, 1, wx.LEFT | wx.TOP | wx.RIGHT, 2)
 
         line_btns_save = wx.BoxSizer(wx.HORIZONTAL)
         line_btns_save.Add(self.input_dt, 1, wx.LEFT | wx.TOP | wx.RIGHT, 2)
@@ -382,6 +388,88 @@ class InnerTaskPanel(wx.Panel):
         Publisher.subscribe(self.GetIds, "Get dI for mtms")
         Publisher.subscribe(self.OnSaveEfield, "Request Efield save")
 
+    def OnCuNIBS(self, evt):
+        if self._cunibs is not None:
+            self._cunibs.stop()
+            return
+        if self.navigation.n_coils != 1:
+            wx.MessageBox(_("Select one tracked coil to use cuNIBS."), "cuNIBS")
+            return
+
+        settings = self.session.GetConfig("cunibs_efield", {})
+        with wx.Dialog(self, title=_("cuNIBS E-field")) as dialog:
+            worker = wx.FilePickerCtrl(
+                dialog,
+                path=settings.get("worker_python", ""),
+                message=_("Select the Python executable with cuNIBS installed"),
+                style=wx.FLP_OPEN | wx.FLP_FILE_MUST_EXIST | wx.FLP_USE_TEXTCTRL,
+            )
+            mesh = wx.FilePickerCtrl(
+                dialog,
+                path=settings.get("mesh", ""),
+                wildcard=_("Head meshes (*.msh;*.h5)|*.msh;*.h5"),
+                style=wx.FLP_OPEN | wx.FLP_FILE_MUST_EXIST | wx.FLP_USE_TEXTCTRL,
+            )
+            coil = wx.TextCtrl(dialog, value=settings.get("coil", "MagStim_D70"))
+            didt = wx.TextCtrl(dialog, value=str(settings.get("didt", 1e6)))
+            color_max = wx.TextCtrl(dialog, value=str(settings.get("color_max", 2.0)))
+            fields = wx.FlexGridSizer(cols=2, vgap=6, hgap=8)
+            fields.AddGrowableCol(1)
+            for label, control in (
+                (_("cuNIBS Python"), worker),
+                (_("Head mesh"), mesh),
+                (_("Coil model"), coil),
+                (_("dI/dt (A/s)"), didt),
+                (_("Color scale maximum (V/m)"), color_max),
+            ):
+                fields.Add(wx.StaticText(dialog, label=label), flag=wx.ALIGN_CENTER_VERTICAL)
+                fields.Add(control, flag=wx.EXPAND)
+            layout = wx.BoxSizer(wx.VERTICAL)
+            layout.Add(
+                wx.StaticText(dialog, label=_("Open the MRI that matches the head mesh.")),
+                flag=wx.ALL,
+                border=10,
+            )
+            layout.Add(fields, flag=wx.EXPAND | wx.LEFT | wx.RIGHT, border=10)
+            layout.Add(
+                dialog.CreateStdDialogButtonSizer(wx.OK | wx.CANCEL),
+                flag=wx.EXPAND | wx.ALL,
+                border=10,
+            )
+            dialog.SetSizerAndFit(layout)
+            while dialog.ShowModal() == wx.ID_OK:
+                try:
+                    settings = {
+                        "worker_python": worker.GetPath(),
+                        "mesh": mesh.GetPath(),
+                        "coil": coil.GetValue().strip(),
+                        "didt": float(didt.GetValue()),
+                        "color_max": float(color_max.GetValue()),
+                    }
+                    if not all(os.path.isfile(settings[key]) for key in ("worker_python", "mesh")):
+                        raise ValueError(_("Select an existing Python executable and head mesh."))
+                    if not settings["coil"]:
+                        raise ValueError(_("Enter the cuNIBS model name for the tracked coil."))
+                    if not all(
+                        np.isfinite(settings[key]) and settings[key] > 0
+                        for key in ("didt", "color_max")
+                    ):
+                        raise ValueError(_("dI/dt and the color scale maximum must be positive."))
+                    self._cunibs = CuNIBSField(**settings, on_stop=self._on_cunibs_stopped)
+                except ValueError as error:
+                    wx.MessageBox(str(error), "cuNIBS", wx.OK | wx.ICON_ERROR, dialog)
+                    continue
+                self.session.SetConfig("cunibs_efield", settings)
+                self.surface_mode.painting.set_available(self.surface_mode, False)
+                self.btn_cunibs.SetLabel(_("Stop cuNIBS"))
+                Publisher.sendMessage("Update status text in GUI", label=_("Preparing cuNIBS…"))
+                return
+
+    def _on_cunibs_stopped(self):
+        self._cunibs = None
+        if not self.IsBeingDeleted():
+            self.btn_cunibs.SetLabel(_("Start cuNIBS…"))
+
     def OnAddConfig(self, evt):
         filename = dlg.LoadConfigEfield()
         if filename:
@@ -398,6 +486,8 @@ class InnerTaskPanel(wx.Panel):
 
     def OnDestroy(self, event):
         if event.GetEventObject() is self:
+            if self._cunibs is not None:
+                self._cunibs.stop()
             self.surface_mode.dispose()
             Publisher.unsubscribe_owner(self)
         event.Skip()
@@ -447,6 +537,8 @@ class InnerTaskPanel(wx.Panel):
                     self.enable_efield.Enable(False)
                     self.surface_mode.painting.set_available(self.surface_mode, False)
                     return
+            if self._cunibs is not None:
+                self._cunibs.stop()
             self.surface_mode.painting.set_available(self.surface_mode, True)
             if not self.surface_mode.painting.select(None, self.surface_mode.name):
                 self.surface_mode.painting.set_available(self.surface_mode, False)
