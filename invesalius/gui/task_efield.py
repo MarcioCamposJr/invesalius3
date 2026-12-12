@@ -387,9 +387,10 @@ class InnerTaskPanel(wx.Panel):
         Publisher.subscribe(self.GetEfieldDataStatus, "Get status of Efield saved data")
         Publisher.subscribe(self.GetIds, "Get dI for mtms")
         Publisher.subscribe(self.OnSaveEfield, "Request Efield save")
+        Publisher.subscribe(self._dispose_cunibs, "Close project data")
 
     def OnCuNIBS(self, evt):
-        if self._cunibs is not None:
+        if self._cunibs is not None and self._cunibs.running:
             self._cunibs.stop()
             return
         if self.navigation.n_coils != 1:
@@ -455,18 +456,24 @@ class InnerTaskPanel(wx.Panel):
                         for key in ("didt", "color_max")
                     ):
                         raise ValueError(_("dI/dt and the color scale maximum must be positive."))
-                    self._cunibs = CuNIBSField(**settings, on_stop=self._on_cunibs_stopped)
+                    cunibs = CuNIBSField(**settings, on_stop=self._on_cunibs_stopped)
                 except ValueError as error:
                     wx.MessageBox(str(error), "cuNIBS", wx.OK | wx.ICON_ERROR, dialog)
                     continue
+                self._dispose_cunibs()
+                self._cunibs = cunibs
                 self.session.SetConfig("cunibs_efield", settings)
                 self.surface_mode.painting.set_available(self.surface_mode, False)
                 self.btn_cunibs.SetLabel(_("Stop cuNIBS"))
                 Publisher.sendMessage("Update status text in GUI", label=_("Preparing cuNIBS…"))
                 return
 
+    def _dispose_cunibs(self):
+        if self._cunibs is not None:
+            self._cunibs.dispose()
+            self._cunibs = None
+
     def _on_cunibs_stopped(self):
-        self._cunibs = None
         if not self.IsBeingDeleted():
             self.btn_cunibs.SetLabel(_("Start cuNIBS…"))
 
@@ -486,8 +493,7 @@ class InnerTaskPanel(wx.Panel):
 
     def OnDestroy(self, event):
         if event.GetEventObject() is self:
-            if self._cunibs is not None:
-                self._cunibs.stop()
+            self._dispose_cunibs()
             self.surface_mode.dispose()
             Publisher.unsubscribe_owner(self)
         event.Skip()
@@ -537,8 +543,7 @@ class InnerTaskPanel(wx.Panel):
                     self.enable_efield.Enable(False)
                     self.surface_mode.painting.set_available(self.surface_mode, False)
                     return
-            if self._cunibs is not None:
-                self._cunibs.stop()
+            self._dispose_cunibs()
             self.surface_mode.painting.set_available(self.surface_mode, True)
             if not self.surface_mode.painting.select(None, self.surface_mode.name):
                 self.surface_mode.painting.set_available(self.surface_mode, False)
