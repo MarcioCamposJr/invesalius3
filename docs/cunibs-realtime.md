@@ -16,6 +16,13 @@ python -m pip install "cunibs[cu13]==0.6.0"
    cinzenta (tag 1002). A primeira atualização inclui a inicialização do solver.
 5. Use **Stop cuNIBS** no painel para encerrar o cálculo.
 
-O cálculo usa a pose publicada pelo rastreador selecionado, inclusive na
-neuronavegação de depuração. A opção `--debug-efield` pertence ao fluxo legado
-que importa valores de um CSV. O cuNIBS calcula o campo para cada pose.
+## Testar com o rastreador de depuração
+
+Em **Navigation Section**, selecione **Debug tracker device (approach)** e faça
+o registro de depuração com uma bobina. Defina um alvo de bobina acima do
+escalpo, com a orientação do modelo escolhido. Ative **Start cuNIBS** no painel
+**E-Field** e inicie a navegação. O mapa começa a aparecer quando o rastreador
+virtual publica uma pose em que a bobina fica fora do escalpo.
+
+A opção `--debug-efield` pertence ao fluxo legado que importa valores de um CSV.
+Para este teste, o modo de depuração é o do rastreador.
