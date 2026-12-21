@@ -18,8 +18,10 @@
 # --------------------------------------------------------------------------
 
 import os
+import sys
 import time
 from functools import partial
+from importlib.util import find_spec
 
 import numpy as np
 
@@ -398,13 +400,16 @@ class InnerTaskPanel(wx.Panel):
             return
 
         settings = self.session.GetConfig("cunibs_efield", {})
+        saved_worker_python = settings.get("worker_python", "")
         with wx.Dialog(self, title=_("cuNIBS E-field")) as dialog:
-            worker = wx.FilePickerCtrl(
-                dialog,
-                path=settings.get("worker_python", ""),
-                message=_("Select the Python executable with cuNIBS installed"),
-                style=wx.FLP_OPEN | wx.FLP_FILE_MUST_EXIST | wx.FLP_USE_TEXTCTRL,
-            )
+            worker = None
+            if getattr(sys, "frozen", False) or find_spec("cunibs") is None:
+                worker = wx.FilePickerCtrl(
+                    dialog,
+                    path=saved_worker_python,
+                    message=_("Select the Python executable with cuNIBS installed"),
+                    style=wx.FLP_OPEN | wx.FLP_FILE_MUST_EXIST | wx.FLP_USE_TEXTCTRL,
+                )
             mesh = wx.FilePickerCtrl(
                 dialog,
                 path=settings.get("mesh", ""),
@@ -416,8 +421,12 @@ class InnerTaskPanel(wx.Panel):
             color_max = wx.TextCtrl(dialog, value=str(settings.get("color_max", 2.0)))
             fields = wx.FlexGridSizer(cols=2, vgap=6, hgap=8)
             fields.AddGrowableCol(1)
+            if worker is not None:
+                fields.Add(
+                    wx.StaticText(dialog, label=_("cuNIBS Python")), flag=wx.ALIGN_CENTER_VERTICAL
+                )
+                fields.Add(worker, flag=wx.EXPAND)
             for label, control in (
-                (_("cuNIBS Python"), worker),
                 (_("Head mesh"), mesh),
                 (_("Coil model"), coil),
                 (_("dI/dt (A/s)"), didt),
@@ -440,15 +449,17 @@ class InnerTaskPanel(wx.Panel):
             dialog.SetSizerAndFit(layout)
             while dialog.ShowModal() == wx.ID_OK:
                 try:
+                    worker_python = sys.executable if worker is None else worker.GetPath()
                     settings = {
-                        "worker_python": worker.GetPath(),
                         "mesh": mesh.GetPath(),
                         "coil": coil.GetValue().strip(),
                         "didt": float(didt.GetValue()),
                         "color_max": float(color_max.GetValue()),
                     }
-                    if not all(os.path.isfile(settings[key]) for key in ("worker_python", "mesh")):
-                        raise ValueError(_("Select an existing Python executable and head mesh."))
+                    if worker is not None and not os.path.isfile(worker_python):
+                        raise ValueError(_("Select an existing Python executable."))
+                    if not os.path.isfile(settings["mesh"]):
+                        raise ValueError(_("Select an existing head mesh."))
                     if not settings["coil"]:
                         raise ValueError(_("Enter the cuNIBS model name for the tracked coil."))
                     if not all(
@@ -456,12 +467,16 @@ class InnerTaskPanel(wx.Panel):
                         for key in ("didt", "color_max")
                     ):
                         raise ValueError(_("dI/dt and the color scale maximum must be positive."))
-                    cunibs = CuNIBSField(**settings, on_stop=self._on_cunibs_stopped)
+                    cunibs = CuNIBSField(worker_python, **settings, on_stop=self._on_cunibs_stopped)
                 except ValueError as error:
                     wx.MessageBox(str(error), "cuNIBS", wx.OK | wx.ICON_ERROR, dialog)
                     continue
                 self._dispose_cunibs()
                 self._cunibs = cunibs
+                if worker is not None:
+                    settings["worker_python"] = worker_python
+                elif saved_worker_python:
+                    settings["worker_python"] = saved_worker_python
                 self.session.SetConfig("cunibs_efield", settings)
                 self.surface_mode.painting.set_available(self.surface_mode, False)
                 self.btn_cunibs.SetLabel(_("Stop cuNIBS"))

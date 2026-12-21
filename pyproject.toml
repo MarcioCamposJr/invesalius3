@@ -15,7 +15,8 @@ dependencies = [
     "lib3mf==2.3.2",
     "matplotlib==3.9.0",
     "nibabel==5.2.1",
-    "numpy==1.26.4",
+    "numpy==2.2.6; sys_platform == 'win32' and platform_machine == 'AMD64'",
+    "numpy==1.26.4; sys_platform != 'win32' or platform_machine != 'AMD64'",
     "onnx>=1.17.0",
     "onnxruntime-gpu==1.23.0 ; sys_platform == 'win32' or sys_platform == 'linux'",
     "onnxruntime ; sys_platform == 'darwin'",
@@ -25,7 +26,8 @@ dependencies = [
     "psutil==6.0.0",
     "polhemus==0.0.4; sys_platform == 'win32'",
     "polhemusFT==0.0.4; sys_platform == 'win32'",
-    "pyacvd==0.2.11",
+    "pyacvd==0.3.1; sys_platform == 'win32' and platform_machine == 'AMD64'",
+    "pyacvd==0.2.11; sys_platform != 'win32' or platform_machine != 'AMD64'",
     "pyclaron ; python_full_version == '3.8.*' and sys_platform == 'win32'",
     "pypubsub==4.0.3",
     "pypolaris==0.1.0",
@@ -37,7 +39,8 @@ dependencies = [
     "setuptools>=65,<68", # Constrained to <68 for wxPython 4.2.2 compatibility (copy_file signature issue) 
     "setuptools-scm<8",
     "tinygrad==0.10.2",
-    "torch>=2.3.1",
+    "torch==2.7.1; sys_platform == 'win32' and platform_machine == 'AMD64'",
+    "torch>=2.3.1; sys_platform != 'win32' or platform_machine != 'AMD64'",
     "vtk==9.3.0",
     "pynetdicom==2.0.2",
     "pydicom==2.4.5",
@@ -71,6 +74,9 @@ dev = [
 inv = 'invesalius.app:main'
 
 [project.optional-dependencies]
+cunibs = [
+    "cunibs[cu12]==0.6.0; sys_platform == 'win32' and platform_machine == 'AMD64'",
+]
 installer = [
     "pyinstaller>=6.12.0",
 ]

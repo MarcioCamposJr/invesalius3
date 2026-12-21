@@ -1,4 +1,4 @@
-"""Run the optional cuNIBS solver in its own Python environment."""
+"""Run the optional cuNIBS solver in a separate process."""
 
 import struct
 import sys
